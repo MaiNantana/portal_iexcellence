@@ -95,8 +95,9 @@ export function openLinksInExternalBrowser(text: string) {
  * A LINE card from one of the Hub's templates ("ส่งการ์ด LINE ตามโปรแกรมและแม่แบบ", 2026-11-25):
  * hr/leave_pending, hr/attendance_success, task/task_assigned. `data` holds the template's fields plus
  * optional `title` and `action: { url, label? }`. Telegram gets the same content as text from the Hub.
+ * Task sends `app: "task"` with no template: { title, taskName, action }.
  */
-export type HubCard = { app: string; template: string; data: Record<string, unknown> };
+export type HubCard = { app: string; template?: string; data: Record<string, unknown> };
 
 function cardData(data: Record<string, unknown>) {
   const action = data.action as { url?: unknown; label?: unknown } | undefined;
@@ -104,11 +105,34 @@ function cardData(data: Record<string, unknown>) {
   return { ...data, action: { ...action, url: openLinksInExternalBrowser(action.url) } };
 }
 
+type HubContent = { app?: string; template?: string; data: Record<string, unknown> };
+
+/**
+ * Sends the card, and `text` as plain text if the Hub refuses it (422 unknown_template / 400 validation),
+ * so a new or mistyped card never loses the message. A Task card without a template that is refused is
+ * tried once more as task/task_assigned. Each variant gets its own idempotency key.
+ */
+async function withCardFallback<T>(text: string, idempotencyKey: string, card: HubCard | undefined, send: (content: HubContent, key: string) => Promise<T>) {
+  const plain: HubContent = { data: { text: openLinksInExternalBrowser(text).slice(0, 4900) } };
+  if (!card) return send(plain, idempotencyKey);
+  const first: HubContent = { app: card.app, ...(card.template ? { template: card.template } : {}), data: cardData(card.data) };
+  const variants = [{ content: first, key: idempotencyKey }];
+  if (card.app === "task" && !card.template) variants.push({ content: { ...first, template: "task_assigned" }, key: `${idempotencyKey}:tpl` });
+  for (const v of variants) {
+    try {
+      return await send(v.content, v.key);
+    } catch (err) {
+      if (!(err instanceof HubError && (err.status === 422 || err.status === 400))) throw err;
+      console.warn(`[hub] card ${v.content.app}/${v.content.template ?? "(no template)"} refused (${err.code}: ${err.message})`);
+    }
+  }
+  return send(plain, `${idempotencyKey}:text`);
+}
+
 /**
  * API #2: send to Portal users (1–1000 per call; larger lists are split here).
  * The Hub picks each person's channel. Retries must reuse the same idempotencyKey.
- * With `card` the Hub renders that template; `text` is still sent as plain text if the Hub refuses the
- * card (422 unknown_template / 400 validation), so a new or mistyped template never loses the message.
+ * With `card` the Hub renders a LINE card; `text` is the fallback (see withCardFallback).
  */
 export async function sendHubEvent(
   org: { slug: string; name: string },
@@ -118,16 +142,7 @@ export async function sendHubEvent(
   ref?: string,
   card?: HubCard,
 ): Promise<HubRecipient[]> {
-  if (card) {
-    try {
-      return await sendHubEventOnce(org, userIds, idempotencyKey, ref, { app: card.app, template: card.template, data: cardData(card.data) });
-    } catch (err) {
-      if (!(err instanceof HubError && (err.status === 422 || err.status === 400))) throw err;
-      console.warn(`[hub] card ${card.app}/${card.template} refused (${err.code}: ${err.message}); sending plain text`);
-      return sendHubEventOnce(org, userIds, `${idempotencyKey}:text`, ref, { data: { text: openLinksInExternalBrowser(text).slice(0, 4900) } });
-    }
-  }
-  return sendHubEventOnce(org, userIds, idempotencyKey, ref, { data: { text: openLinksInExternalBrowser(text).slice(0, 4900) } });
+  return withCardFallback(text, idempotencyKey, card, (content, key) => sendHubEventOnce(org, userIds, key, ref, content));
 }
 
 async function sendHubEventOnce(
@@ -135,7 +150,7 @@ async function sendHubEventOnce(
   userIds: string[],
   idempotencyKey: string,
   ref: string | undefined,
-  content: { app?: string; template?: string; data: Record<string, unknown> },
+  content: HubContent,
 ) {
   const recipients: HubRecipient[] = [];
   for (let i = 0; i < userIds.length; i += 1000) {
@@ -260,19 +275,21 @@ export async function unlinkHubGroup(orgSlug: string, groupRef: string) {
   return data.unlinked;
 }
 
-/** G4: one text into one LINE group (the Hub adds `[companyName]`). The same idempotencyKey = no duplicate. */
-export async function sendHubGroup(org: { slug: string; name: string }, groupRef: string, text: string, idempotencyKey: string) {
-  const { data } = await hub<{ groups?: { group: string; status: "sent" | "not_linked" | "left" | "failed"; error?: string }[] }>(
-    "POST",
-    "/v1/events",
-    {
-      company: company(org.slug),
-      companyName: org.name.slice(0, 100),
-      event: "common.announcement",
-      to: { groups: [groupRef] },
-      data: { text: openLinksInExternalBrowser(text).slice(0, 4900) },
-    },
-    { timeoutMs: 90_000, idempotencyKey },
+/** G4: one message (text, or a card) into one LINE group (the Hub adds `[companyName]`). The same idempotencyKey = no duplicate. */
+export async function sendHubGroup(org: { slug: string; name: string }, groupRef: string, text: string, idempotencyKey: string, card?: HubCard) {
+  const { data } = await withCardFallback(text, idempotencyKey, card, (content, key) =>
+    hub<{ groups?: { group: string; status: "sent" | "not_linked" | "left" | "failed"; error?: string }[] }>(
+      "POST",
+      "/v1/events",
+      {
+        company: company(org.slug),
+        companyName: org.name.slice(0, 100),
+        event: "common.announcement",
+        to: { groups: [groupRef] },
+        ...content,
+      },
+      { timeoutMs: 90_000, idempotencyKey: key },
+    ),
   );
   const result = data.groups?.find((g) => g.group === groupRef);
   if (!result) throw new HubError(502, "no_result", "The Hub returned no result for the group");

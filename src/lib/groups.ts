@@ -5,7 +5,7 @@
 
 import { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
-import { hubConfigured, hubGroups, sendHubGroup } from "@/lib/hub";
+import { hubConfigured, hubGroups, sendHubGroup, type HubCard } from "@/lib/hub";
 import { isCompanyOa, lineChannelSummary, type LineOa } from "@/lib/line-oa";
 import { decryptSecret, encryptSecret } from "@/lib/secrets";
 
@@ -141,7 +141,7 @@ async function companyLineGroups(oa: LineOa, orgSlug: string): Promise<NotifyGro
   });
 }
 
-async function sendLineGroups(org: { id: string; slug: string; name: string }, ids: string[], text: string, idempotencyKey: string): Promise<GroupSendResult[]> {
+async function sendLineGroups(org: { id: string; slug: string; name: string }, ids: string[], text: string, idempotencyKey: string, card?: HubCard): Promise<GroupSendResult[]> {
   if (!hubConfigured()) return ids.map((g) => ({ group: g, status: "not_found" as const }));
   const own = new Map((await companyLineGroups(await lineChannelSummary(org.id), org.slug)).map((g) => [g.groupId, g]));
   const out: GroupSendResult[] = [];
@@ -152,7 +152,7 @@ async function sendLineGroups(org: { id: string; slug: string; name: string }, i
       continue;
     }
     try {
-      const r = await sendHubGroup(org, gid, text, `${idempotencyKey}:${gid}`);
+      const r = await sendHubGroup(org, gid, text, `${idempotencyKey}:${gid}`, card);
       if (r.status === "sent" || r.status === "left") out.push({ group: gid, status: r.status, channel: "line" });
       else if (r.status === "not_linked") out.push({ group: gid, status: "not_found" });
       else out.push({ group: gid, status: "failed", channel: "line", error: r.error ?? "send_failed" });
@@ -184,15 +184,15 @@ export async function companyGroups(org: { id: string; slug: string }) {
   return { groups, hubError };
 }
 
-/** One text into some of a company's groups (Discord directly, LINE through the Hub). */
-export async function sendToGroups(org: { id: string; slug: string; name: string }, groupIds: string[], text: string, idempotencyKey: string) {
+/** One message into some of a company's groups (Discord directly, LINE through the Hub). `card` is for LINE; Discord gets `text`. */
+export async function sendToGroups(org: { id: string; slug: string; name: string }, groupIds: string[], text: string, idempotencyKey: string, card?: HubCard) {
   const ids = [...new Set(groupIds)];
   const discordIds = ids.filter(isDiscordGroupId);
   const lineIds = ids.filter((g) => !isDiscordGroupId(g));
   return [
     ...(discordIds.length ? await sendDiscordGroups(org.slug, discordIds, `[${org.name}] ${text}`, idempotencyKey) : []),
     // The Hub puts the company name in front of LINE messages itself.
-    ...(lineIds.length ? await sendLineGroups(org, lineIds, text, idempotencyKey) : []),
+    ...(lineIds.length ? await sendLineGroups(org, lineIds, text, idempotencyKey, card) : []),
   ];
 }
 

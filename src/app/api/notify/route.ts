@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { fromThisServer } from "@/lib/local-call";
 import { notify } from "@/lib/notify";
+import { cardError, toCard } from "@/lib/notify-card";
 
 /**
  * POST /api/notify: the one entry point HR and Task use to notify Portal members on LINE / Telegram / Discord
@@ -14,6 +15,8 @@ import { notify } from "@/lib/notify";
  * and LINE / Telegram fall back to it if the Hub refuses the card.
  *   { …, "app": "task", "template": "task_assigned",
  *     "data": { "taskName": "…", "dueDate": "27 พ.ย. 2569", "title"?: "…", "action"?: { "url": "https://…", "label"?: "…" } } }
+ *
+ * Task may send `app: "task"` without a template.
  *
  * Like the Hub's own /v1, it only accepts calls from this server: Portal, HR, Task and the Hub all run on
  * the same machine, so no key is needed. `org` is optional (Task workspaces don't know the Portal company):
@@ -37,9 +40,9 @@ export async function POST(req: Request) {
   const parsed = Body.safeParse(await req.json().catch(() => null));
   if (!parsed.success) return Response.json({ error: "validation", message: parsed.error.message }, { status: 400 });
   const { to, org, text, ref, app, template, data } = parsed.data;
-  if (Boolean(app) !== Boolean(template)) return Response.json({ error: "validation", message: "app and template go together" }, { status: 400 });
-  if (data && JSON.stringify(data).length > 8000) return Response.json({ error: "validation", message: "data is too large" }, { status: 400 });
-  const card = app && template ? { app, template, data: data ?? {} } : undefined;
+  const invalid = cardError(app, template, data);
+  if (invalid) return Response.json({ error: "validation", message: invalid }, { status: 400 });
+  const card = toCard(app, template, data);
   if (!to.length || to.length > 5000) return Response.json({ error: "validation", message: "to: 1–5000 emails" }, { status: 400 });
 
   const key = req.headers.get("idempotency-key")?.trim().slice(0, 120) || randomUUID();
