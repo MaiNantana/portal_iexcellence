@@ -1,7 +1,7 @@
 "use client";
 
 import { useActionState, useEffect, useRef, useState, useTransition } from "react";
-import { addDiscordGroupAction, requestGroupLinkKey, saveLineChannelAction, requestLinkKey, sendGroupTest, sendTestNotification, type GroupKeyState, type LinkKeyState } from "@/app/notify-actions";
+import { addDiscordGroupAction, removeLineChannelAction, requestGroupLinkKey, saveLineChannelAction, requestLinkKey, sendGroupTest, sendTestNotification, type GroupKeyState, type LinkKeyState } from "@/app/notify-actions";
 import { defineText } from "@/i18n";
 import { useLocale } from "@/i18n/client";
 
@@ -26,14 +26,20 @@ const TEXT = defineText({
     test: "ส่งข้อความทดสอบถึงฉัน",
     connectGroup: "+ เชื่อมกลุ่ม LINE",
     groupSteps: (oa: string) => `1. เชิญ LINE Official Account "${oa}" เข้ากลุ่ม LINE\n2. พิมพ์คำสั่งนี้ในกลุ่ม (ใช้ได้ 1 กลุ่ม)`,
-    useOwnOa: "+ ใช้ LINE OA ของบริษัทเอง",
-    replaceOa: "เปลี่ยน token",
+    useOwnOa: "+ ตั้งค่า LINE OA ของบริษัท",
+    replaceOa: "แก้ไข / เปลี่ยน token",
+    lineGroupName: "ชื่อกลุ่ม",
+    createCode: "สร้างรหัส",
+    reconnect: "เชื่อมใหม่กับ OA บริษัท",
+    liffId: "LIFF ID",
+    removeOa: "เลิกใช้ OA นี้",
+    removeOaConfirm: "ลบ LINE OA ของบริษัท? คนและกลุ่มที่เชื่อมผ่าน OA นี้จะถูกยกเลิก และบริษัทจะไม่ได้รับแจ้งเตือนทาง LINE จนกว่าจะตั้งค่าใหม่",
     oaSteps:
-      "ใน LINE Developers (developers.line.biz) › Provider › Messaging API channel ของ OA บริษัท:\n• Channel ID และ Channel secret: แท็บ Basic settings\n• Channel access token (long-lived): แท็บ Messaging API › Issue\n• ใน LINE Official Account Manager เปิด \"Allow account to join groups and multi-person chats\" และเปิด Use webhook",
+      "ใน LINE Developers (developers.line.biz) ใช้ Provider ของบริษัทเอง:\n• Channel ID และ Channel secret: Messaging API channel › แท็บ Basic settings\n• Channel access token (long-lived): Messaging API channel › แท็บ Messaging API › Issue\n• LIFF ID: สร้าง LINE Login channel ใน Provider เดียวกัน › แท็บ LIFF › Add (Endpoint URL https://notify.iexcellence.cloud, scope openid และ profile) และเชื่อม OA กับ LINE Login channel (Add friend option)\n• LINE Official Account Manager: เปิด \"Allow account to join groups and multi-person chats\"\n• หลังบันทึก: เปิด Use webhook ใน Messaging API แล้วกด Verify",
     channelId: "Channel ID",
     channelSecret: "Channel secret",
     accessToken: "Channel access token (long-lived)",
-    secretNote: "เก็บแบบเข้ารหัส และส่งต่อให้ระบบแจ้งเตือน (Hub) เท่านั้น ไม่แสดงอีก",
+    secretNote: "Channel secret และ token เก็บแบบเข้ารหัส ส่งต่อให้ระบบแจ้งเตือน (Hub) เท่านั้น ไม่แสดงอีก · การเปลี่ยนเป็น OA อื่นจะยกเลิกการเชื่อมต่อเดิมทั้งหมด",
     save: "ตรวจกับ LINE แล้วบันทึก",
     saving: "กำลังตรวจ...",
     groupTimeLeft: (h: number, m: number) => `ใช้ได้อีก ${h} ชม. ${m} นาที`,
@@ -67,14 +73,20 @@ const TEXT = defineText({
     test: "Send me a test message",
     connectGroup: "+ Connect a LINE group",
     groupSteps: (oa: string) => `1. Invite the LINE Official Account "${oa}" into the LINE group\n2. Send this command in the group (works for one group)`,
-    useOwnOa: "+ Use our own LINE OA",
-    replaceOa: "Replace token",
+    useOwnOa: "+ Set up our company LINE OA",
+    replaceOa: "Edit / replace token",
+    lineGroupName: "Group name",
+    createCode: "Create code",
+    reconnect: "Reconnect with our OA",
+    liffId: "LIFF ID",
+    removeOa: "Stop using this OA",
+    removeOaConfirm: "Remove the company's LINE OA? People and groups connected through it are disconnected, and the company gets no LINE notifications until one is set up again.",
     oaSteps:
-      "In LINE Developers (developers.line.biz) › Provider › your OA's Messaging API channel:\n• Channel ID and Channel secret: Basic settings tab\n• Channel access token (long-lived): Messaging API tab › Issue\n• In LINE Official Account Manager, turn on \"Allow account to join groups and multi-person chats\" and Use webhook",
+      "In LINE Developers (developers.line.biz), under your company's own Provider:\n• Channel ID and Channel secret: Messaging API channel › Basic settings tab\n• Channel access token (long-lived): Messaging API channel › Messaging API tab › Issue\n• LIFF ID: create a LINE Login channel in the same Provider › LIFF tab › Add (Endpoint URL https://notify.iexcellence.cloud, scopes openid and profile), and link the OA to that LINE Login channel (Add friend option)\n• LINE Official Account Manager: turn on \"Allow account to join groups and multi-person chats\"\n• After saving: turn on Use webhook under Messaging API and press Verify",
     channelId: "Channel ID",
     channelSecret: "Channel secret",
     accessToken: "Channel access token (long-lived)",
-    secretNote: "Stored encrypted and passed only to the notification service (Hub). It is never shown again.",
+    secretNote: "The secret and token are stored encrypted, passed only to the notification service (Hub) and never shown again. Switching to another OA disconnects everyone linked to the old one.",
     save: "Check with LINE and save",
     saving: "Checking...",
     groupTimeLeft: (h: number, m: number) => `Valid for ${h} h ${m} min`,
@@ -167,12 +179,14 @@ export function TestNotificationButton({ slug }: { slug: string }) {
 }
 
 /** Admins: "Connect a LINE group" → the `/register <code>` command to send in the group (24 hours). */
-export function ConnectGroupButton({ slug, oaName = "Iex.Notification" }: { slug: string; oaName?: string }) {
+export function ConnectGroupButton({ slug, oaName, group }: { slug: string; oaName: string; group?: { id: string; name: string } }) {
   const t = TEXT[useLocale()];
   const [state, setState] = useState<GroupKeyState | null>(null);
   const [pending, start] = useTransition();
   const [now, setNow] = useState(() => Date.now());
   const [copied, setCopied] = useState(false);
+  const [open, setOpen] = useState(false);
+  const [name, setName] = useState(group?.name ?? "");
 
   useEffect(() => {
     if (!state?.expiresAt) return;
@@ -180,15 +194,33 @@ export function ConnectGroupButton({ slug, oaName = "Iex.Notification" }: { slug
     return () => clearInterval(timer);
   }, [state?.expiresAt]);
 
-  const request = () => start(async () => { setCopied(false); setState(await requestGroupLinkKey(slug)); });
+  const request = () => start(async () => { setCopied(false); setState(await requestGroupLinkKey(slug, name, group?.id)); });
   const left = state?.expiresAt ? Math.max(0, Math.floor((Date.parse(state.expiresAt) - now) / 1000)) : 0;
 
   if (!state?.command) {
     return (
       <div>
-        <button type="button" className="btn tiny primary" onClick={request} disabled={pending}>
-          {pending ? t.creating : t.connectGroup}
-        </button>
+        {open ? (
+          <form
+            style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}
+            onSubmit={(e) => {
+              e.preventDefault();
+              request();
+            }}
+          >
+            <input value={name} onChange={(e) => setName(e.target.value)} required maxLength={100} placeholder={t.lineGroupName} aria-label={t.lineGroupName} />
+            <button className="btn tiny primary" disabled={pending}>
+              {pending ? t.creating : t.createCode}
+            </button>
+            <button type="button" className="btn tiny" onClick={() => setOpen(false)}>
+              {t.cancel}
+            </button>
+          </form>
+        ) : (
+          <button type="button" className={`btn tiny${group ? "" : " primary"}`} onClick={group ? request : () => setOpen(true)} disabled={pending}>
+            {pending ? t.creating : group ? t.reconnect : t.connectGroup}
+          </button>
+        )}
         {state?.error && <span className="notice error" style={{ display: "block", marginTop: 8 }}>{state.error}</span>}
       </div>
     );
@@ -287,8 +319,9 @@ export function AddDiscordGroupForm({ slug }: { slug: string }) {
   );
 }
 
-/** A company admin enters the company's own LINE OA (used for groups instead of Iex.Notification). */
-export function LineOaForm({ slug, replacing = false }: { slug: string; replacing?: boolean }) {
+/** A company admin enters the company's own LINE OA: the only account LINE notifications are sent from. */
+export function LineOaForm({ slug, current }: { slug: string; current?: { channelId: string; liffId: string | null } }) {
+  const replacing = Boolean(current);
   const t = TEXT[useLocale()];
   const [open, setOpen] = useState(false);
   const [state, action, pending] = useActionState(saveLineChannelAction.bind(null, slug), null);
@@ -312,7 +345,7 @@ export function LineOaForm({ slug, replacing = false }: { slug: string; replacin
       <p className="body" style={{ margin: "0 0 10px", whiteSpace: "pre-line" }}>{t.oaSteps}</p>
       <div className="field">
         <label htmlFor="oa-id">{t.channelId}</label>
-        <input id="oa-id" name="channelId" required inputMode="numeric" autoComplete="off" maxLength={20} />
+        <input id="oa-id" name="channelId" defaultValue={current?.channelId} required inputMode="numeric" autoComplete="off" maxLength={20} />
       </div>
       <div className="field">
         <label htmlFor="oa-secret">{t.channelSecret}</label>
@@ -321,6 +354,10 @@ export function LineOaForm({ slug, replacing = false }: { slug: string; replacin
       <div className="field">
         <label htmlFor="oa-token">{t.accessToken}</label>
         <input id="oa-token" name="accessToken" type="password" required autoComplete="off" maxLength={1000} />
+      </div>
+      <div className="field">
+        <label htmlFor="oa-liff">{t.liffId}</label>
+        <input id="oa-liff" name="liffId" defaultValue={current?.liffId ?? ""} required autoComplete="off" maxLength={40} placeholder="1234567891-AbCdEf" />
       </div>
       <p className="body" style={{ margin: "0 0 10px", fontSize: 13 }}>{t.secretNote}</p>
       {state?.error && <div className="notice error">{state.error}</div>}
@@ -333,5 +370,26 @@ export function LineOaForm({ slug, replacing = false }: { slug: string; replacin
         </button>
       </div>
     </form>
+  );
+}
+
+export function RemoveLineOaButton({ slug }: { slug: string }) {
+  const t = TEXT[useLocale()];
+  const [error, setError] = useState<string>();
+  const [pending, start] = useTransition();
+  return (
+    <span>
+      <button
+        type="button"
+        className="btn tiny"
+        disabled={pending}
+        onClick={() => {
+          if (window.confirm(t.removeOaConfirm)) start(async () => setError((await removeLineChannelAction(slug)).error));
+        }}
+      >
+        {t.removeOa}
+      </button>
+      {error && <span className="notice error" style={{ display: "block", marginTop: 6 }}>{error}</span>}
+    </span>
   );
 }

@@ -8,7 +8,7 @@ import { fromThisServer } from "@/lib/local-call";
  * channels) of every company the person belongs to, for Task's Automation "Send to group" picker.
  * A company can have any number of each. Same-server calls only.
  *
- *   { enabled: true, groups: [{ org: "acme", orgName: "Acme", groupId: "C…" | "dsc_…", name: "ทีมซ่อม", channel: "line" | "discord", status: "connected" | "left" }] }
+ *   { enabled: true, groups: [{ org: "acme", orgName: "Acme", groupId: "lg_…" | "dsc_…", name: "ทีมซ่อม", channel: "line" | "discord", status: "connected" | "left" }] }
  */
 const Body = z.object({ email: z.string().trim().toLowerCase().min(3).max(254) });
 

@@ -1,7 +1,8 @@
 import { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { discordConfigured, sendDiscordDm } from "@/lib/discord";
-import { hubConfigured, sendHubEvent, type HubCard, type HubRecipient } from "@/lib/hub";
+import { hubConfigured, type HubCard, type HubRecipient } from "@/lib/hub";
+import { sendToMembers } from "@/lib/line-oa";
 
 // One notification fanned out to every channel the person has linked:
 // LINE / Telegram through the Notification Hub (the Hub picks the primary one), Discord through the Portal's bot.
@@ -60,7 +61,7 @@ export async function notify(input: NotifyInput): Promise<NotifyResult[]> {
       continue;
     }
     try {
-      const sent = await sendHubEvent(org, group.map((t) => t.user.id), input.text, `${input.idempotencyKey}:${org.slug}`, input.ref, input.card);
+      const sent = await sendToMembers(org, group.map((t) => t.user.id), input.text, `${input.idempotencyKey}:${org.slug}`, input.ref, input.card);
       const byUser = new Map(sent.map((r) => [r.user, r]));
       for (const t of group) {
         const r = byUser.get(t.user.id);

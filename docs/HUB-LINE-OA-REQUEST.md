@@ -1,5 +1,7 @@
 # Request to the Notification Hub: groups through a company's own LINE OA
 
+> **ล้าสมัย / superseded (2026-12-03):** Portal now follows the Hub handoff of 2026-11-30 (`/v1/channel-connections`, `/v1/group-keys`, `to.groups`). LINE is sent only from each company's own OA; the Admin API and the shared OA are no longer used. See `src/lib/line-oa.ts`.
+
 From: iExcellence Portal team
 To: Notification Hub team
 Date: 2026-11-28

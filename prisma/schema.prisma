@@ -385,6 +385,10 @@ model LineChannel {
   botName          String?
   basicId          String?
   botUserId        String?
+  /// LIFF app of the company's own LINE Login channel: people link LINE through it.
+  liffId           String?
+  /// The Hub's id of this connection.
+  hubConnectionId  String?
   /// Last time the Hub accepted these credentials; null = not handed to the Hub yet.
   hubSyncedAt      DateTime?
   hubError         String?

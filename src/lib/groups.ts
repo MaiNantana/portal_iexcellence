@@ -1,12 +1,12 @@
-// Notification groups of a company: LINE groups (the Notification Hub's Admin API, on when
-// HUB_ADMIN_URL / HUB_ADMIN_KEY are set) and Discord channels (our own, through a channel webhook, always on).
-// A company can connect any number of each. Discord group ids are `dsc_<id>`; LINE ones are LINE's `C…` ids.
+// Notification groups of a company: LINE groups (the Notification Hub, only through the company's own LINE OA)
+// and Discord channels (our own, through a channel webhook, always on). A company can connect any number of each.
+// Discord group ids are `dsc_<id>`; LINE ones are the groupRef Portal chose (`lg_…`).
 // Telegram groups are not in the Hub yet.
 
 import { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
-import { hubGroups, hubGroupsEnabled, pushHubGroup } from "@/lib/hub";
-import { lineCredentials } from "@/lib/line-oa";
+import { hubConfigured, hubGroups, sendHubGroup } from "@/lib/hub";
+import { isCompanyOa, lineChannelSummary, type LineOa } from "@/lib/line-oa";
 import { decryptSecret, encryptSecret } from "@/lib/secrets";
 
 export type GroupChannel = "line" | "telegram" | "discord";
@@ -15,6 +15,8 @@ export type NotifyGroup = {
   channel: GroupChannel;
   name: string;
   status: "connected" | "left";
+  /** LINE group still bound to another OA: nothing is sent until it is registered with the company's OA. */
+  reconnect?: boolean;
 };
 export type GroupSendResult = { group: string; status: "sent" | "left" | "not_found" | "failed"; channel?: GroupChannel; error?: string };
 
@@ -126,30 +128,36 @@ async function sendDiscordGroups(orgSlug: string, ids: string[], text: string, i
   return out;
 }
 
-async function sendLineGroups(orgSlug: string, ids: string[], text: string, idempotencyKey: string): Promise<GroupSendResult[]> {
-  if (!hubGroupsEnabled()) return ids.map((g) => ({ group: g, status: "not_found" as const }));
-  // The Hub's admin key can post to any company's group, so only this company's groups get through.
-  const own = new Map((await hubGroups(orgSlug)).map((g) => [g.groupId, g]));
-  // A company with its own LINE OA: the token goes with every push (groups have no email to link with).
-  const creds = await lineCredentials(orgSlug);
+async function companyLineGroups(oa: LineOa, orgSlug: string): Promise<NotifyGroup[]> {
+  return (await hubGroups(orgSlug)).map((g) => {
+    const own = isCompanyOa(oa, g.oa);
+    return {
+      groupId: g.groupRef,
+      channel: "line",
+      name: g.name || g.lineGroupName || "LINE group",
+      status: own && g.status === "active" ? "connected" : "left",
+      ...(own ? {} : { reconnect: true }),
+    };
+  });
+}
+
+async function sendLineGroups(org: { id: string; slug: string; name: string }, ids: string[], text: string, idempotencyKey: string): Promise<GroupSendResult[]> {
+  if (!hubConfigured()) return ids.map((g) => ({ group: g, status: "not_found" as const }));
+  const own = new Map((await companyLineGroups(await lineChannelSummary(org.id), org.slug)).map((g) => [g.groupId, g]));
   const out: GroupSendResult[] = [];
   for (const gid of ids) {
     const g = own.get(gid);
-    if (!g) {
+    if (!g || g.reconnect) {
       out.push({ group: gid, status: "not_found" });
       continue;
     }
-    if (!(await claim(idempotencyKey, gid))) {
-      out.push({ group: gid, status: "sent", channel: "line" });
-      continue;
-    }
     try {
-      const status = await pushHubGroup(gid, text, creds);
-      if (status === "left") await unclaim(idempotencyKey, gid);
-      out.push({ group: gid, status, channel: "line" });
+      const r = await sendHubGroup(org, gid, text, `${idempotencyKey}:${gid}`);
+      if (r.status === "sent" || r.status === "left") out.push({ group: gid, status: r.status, channel: "line" });
+      else if (r.status === "not_linked") out.push({ group: gid, status: "not_found" });
+      else out.push({ group: gid, status: "failed", channel: "line", error: r.error ?? "send_failed" });
     } catch (err) {
       console.error(`[groups] LINE ${gid} failed:`, err);
-      await unclaim(idempotencyKey, gid);
       out.push({ group: gid, status: "failed", channel: "line", error: "send_failed" });
     }
   }
@@ -165,9 +173,9 @@ export async function companyGroups(org: { id: string; slug: string }) {
   const discord = await db.discordGroup.findMany({ where: { orgId: org.id }, orderBy: { createdAt: "asc" } });
   const groups: NotifyGroup[] = discord.map((d) => ({ groupId: PREFIX + d.id, channel: "discord", name: d.name, status: d.status === "left" ? "left" : "connected" }));
   let hubError = false;
-  if (hubGroupsEnabled()) {
+  if (hubConfigured()) {
     try {
-      for (const g of await hubGroups(org.slug)) groups.push({ groupId: g.groupId, channel: "line", name: g.name, status: g.status });
+      groups.push(...(await companyLineGroups(await lineChannelSummary(org.id), org.slug)));
     } catch (err) {
       console.error(`[groups] Hub groups for ${org.slug} failed:`, err);
       hubError = true;
@@ -177,14 +185,14 @@ export async function companyGroups(org: { id: string; slug: string }) {
 }
 
 /** One text into some of a company's groups (Discord directly, LINE through the Hub). */
-export async function sendToGroups(org: { slug: string; name: string }, groupIds: string[], text: string, idempotencyKey: string) {
+export async function sendToGroups(org: { id: string; slug: string; name: string }, groupIds: string[], text: string, idempotencyKey: string) {
   const ids = [...new Set(groupIds)];
-  const body = `[${org.name}] ${text}`;
   const discordIds = ids.filter(isDiscordGroupId);
   const lineIds = ids.filter((g) => !isDiscordGroupId(g));
   return [
-    ...(discordIds.length ? await sendDiscordGroups(org.slug, discordIds, body, idempotencyKey) : []),
-    ...(lineIds.length ? await sendLineGroups(org.slug, lineIds, body, idempotencyKey) : []),
+    ...(discordIds.length ? await sendDiscordGroups(org.slug, discordIds, `[${org.name}] ${text}`, idempotencyKey) : []),
+    // The Hub puts the company name in front of LINE messages itself.
+    ...(lineIds.length ? await sendLineGroups(org, lineIds, text, idempotencyKey) : []),
   ];
 }
 

@@ -1,13 +1,11 @@
 import Link from "next/link";
 import { orgPath, requireMember } from "@/lib/context";
-import { hubGroupsEnabled } from "@/lib/hub";
+import { lineChannelSummary } from "@/lib/line-oa";
 import { defineText, withLocale } from "@/i18n";
 import { getLocale } from "@/i18n/server";
 
 // Customer-facing setup guide for LINE / Telegram / Discord notifications (people set it up themselves).
-// Groups: Discord channels always work (webhooks); LINE groups need the Hub's Admin API
-// (HUB_ADMIN_URL / HUB_ADMIN_KEY), and the LINE steps say "coming soon" until those are set.
-const groupsEnabled = () => hubGroupsEnabled();
+// LINE is only sent from the company's own OA, so the LINE steps name that OA.
 
 type Section = { id: string; title: string; who?: string; soon?: boolean; intro?: string; steps: string[]; notes?: string[] };
 
@@ -19,7 +17,7 @@ const TEXT = defineText({
     contents: "หัวข้อ",
     soon: "เร็ว ๆ นี้",
     openSettings: "ไปหน้าช่องทางรับแจ้งเตือน",
-    sections: (): Section[] => [
+    sections: (oa: string): Section[] => [
       {
         id: "line",
         title: "1. รับแจ้งเตือนทาง LINE ส่วนตัว",
@@ -28,12 +26,12 @@ const TEXT = defineText({
           "เข้า Portal แล้วเปิดเมนู ช่องทางรับแจ้งเตือน",
           "กดปุ่ม เชื่อม LINE ระบบจะแสดง QR code และรหัส (ใช้ได้ 15 นาที)",
           "ใช้มือถือสแกน QR code หรือกดลิงก์ เปิดลิงก์ LINE ถ้าเปิดบนมือถืออยู่แล้ว",
-          "LINE จะเปิดหน้าเชื่อมบัญชีของ Iex.Notification กรอกอีเมลที่ใช้เข้า Portal แล้วกดยืนยัน",
-          "เพิ่ม Iex.Notification เป็นเพื่อนถ้า LINE ถาม (ถ้าไม่เป็นเพื่อนหรือบล็อกไว้ จะไม่ได้รับข้อความ)",
+          "LINE จะเปิดหน้าเชื่อมบัญชี กรอกอีเมลที่ใช้เข้า Portal แล้วกดยืนยัน",
+          `เพิ่ม ${oa} เป็นเพื่อนถ้า LINE ถาม (ถ้าไม่เป็นเพื่อนหรือบล็อกไว้ จะไม่ได้รับข้อความ)`,
           "กลับมาที่ Portal กด เชื่อมเสร็จแล้ว รีเฟรช สถานะจะเป็น เชื่อมแล้ว",
           "กด ส่งข้อความทดสอบถึงฉัน เพื่อเช็กว่าได้รับจริง",
         ],
-        notes: ["ลิงก์ในข้อความ LINE จะเปิดในเบราว์เซอร์ของมือถือ (Safari / Chrome) ไม่ใช่ในแอป LINE เพื่อให้เข้าสู่ระบบค้างไว้ได้"],
+        notes: ["แจ้งเตือนทาง LINE ส่งจาก LINE OA ของบริษัทเท่านั้น ถ้าปุ่ม เชื่อม LINE ยังไม่ขึ้น แปลว่า admin ยังไม่ได้ตั้งค่า (ดูหัวข้อ 5)", "ลิงก์ในข้อความ LINE จะเปิดในเบราว์เซอร์ของมือถือ (Safari / Chrome) ไม่ใช่ในแอป LINE เพื่อให้เข้าสู่ระบบค้างไว้ได้"],
       },
       {
         id: "telegram",
@@ -79,16 +77,13 @@ const TEXT = defineText({
       },
       {
         id: "groups",
-        title: "5. ส่งแจ้งเตือนเข้ากลุ่ม LINE / ช่อง Discord",
+        title: "5. ตั้งค่า LINE OA ของบริษัท และกลุ่ม LINE / ช่อง Discord",
         who: "admin ของบริษัท",
         intro: "ให้แจ้งเตือนจาก Task เข้ากลุ่มแชทของทีม แทนหรือเพิ่มจากแชทส่วนตัว บริษัทหนึ่งเชื่อมได้หลายกลุ่ม ทั้ง LINE และ Discord",
         steps: [
-          ...(groupsEnabled()
-            ? [
-                "กลุ่ม LINE: admin เปิดหน้า ช่องทางรับแจ้งเตือน › กลุ่มแจ้งเตือน แล้วกด + เชื่อมกลุ่ม LINE จะได้คำสั่ง /register พร้อมรหัส (ใช้ได้ 24 ชั่วโมง 1 รหัสต่อ 1 กลุ่ม)",
-                "ในกลุ่ม LINE: กดชื่อกลุ่ม › เชิญ แล้วค้นหาและเชิญ Iex.Notification จากนั้นใครก็ได้ในกลุ่มพิมพ์คำสั่ง เช่น /register ABCD-2345 บอทจะตอบยืนยัน",
-              ]
-            : ["กลุ่ม LINE: เร็ว ๆ นี้"]),
+          "LINE OA ของบริษัท (ทำครั้งเดียว ต้องทำก่อนจึงใช้ LINE ได้): admin เปิดหน้า ช่องทางรับแจ้งเตือน › กลุ่มแจ้งเตือน › + ตั้งค่า LINE OA ของบริษัท กรอก Channel ID, Channel secret, Channel access token และ LIFF ID ตามคำแนะนำในฟอร์ม จากนั้นเปิด Use webhook ใน LINE Developers แล้วกด Verify จนสถานะเป็น พร้อมใช้งาน",
+          "กลุ่ม LINE: กด + เชื่อมกลุ่ม LINE ใส่ชื่อกลุ่ม จะได้คำสั่ง /register พร้อมรหัส (ใช้ได้ 24 ชั่วโมง 1 รหัสต่อ 1 กลุ่ม)",
+          `ในกลุ่ม LINE: เชิญ ${oa} เข้ากลุ่ม จากนั้นใครก็ได้ในกลุ่มพิมพ์คำสั่ง เช่น /register ABCD-2345 บอทจะตอบยืนยัน`,
           "ช่อง Discord: ใน Discord คลิกขวาที่ช่อง › Edit Channel › Integrations › Webhooks › New Webhook › Copy Webhook URL แล้วใน Portal กด + เพิ่มช่อง Discord วางลิงก์ ตั้งชื่อ แล้วกด เพิ่ม",
           "กลุ่มที่เชื่อมแล้วขึ้นในรายการ กลุ่มแจ้งเตือน กด ทดสอบ เพื่อลองส่งได้ ทำซ้ำเพื่อเพิ่มกลุ่มอื่น",
           "ใน Task ตั้ง Automation › Action เลือก Send to group แล้วเลือกกลุ่ม ใส่ข้อความเองได้เหมือนการส่งส่วนตัว",
@@ -104,7 +99,7 @@ const TEXT = defineText({
         id: "help",
         title: "6. ไม่ได้รับแจ้งเตือน ทำอย่างไร",
         steps: [
-          "ดูหน้า ช่องทางรับแจ้งเตือน ว่าสถานะเป็น เชื่อมแล้ว ถ้าขึ้นว่าบล็อกอยู่ ให้ปลดบล็อก Iex.Notification ใน LINE หรือบอทใน Telegram",
+          "ดูหน้า ช่องทางรับแจ้งเตือน ว่าสถานะเป็น เชื่อมแล้ว ถ้าขึ้นว่าบล็อกอยู่ ให้ปลดบล็อก LINE OA ของบริษัทใน LINE หรือบอทใน Telegram",
           "กด ส่งข้อความทดสอบถึงฉัน ถ้าได้รับ แปลว่าช่องทางใช้ได้",
           "ถ้าเป็นแจ้งเตือนจาก Task เช็กว่าเปิดสวิตช์ใน Task › My Account › Notifications แล้ว",
           "อีเมลที่กรอกตอนเชื่อมต้องเป็นอีเมลเดียวกับที่ใช้เข้า Portal และ Task",
@@ -120,7 +115,7 @@ const TEXT = defineText({
     contents: "Contents",
     soon: "Coming soon",
     openSettings: "Open notification channels",
-    sections: (): Section[] => [
+    sections: (oa: string): Section[] => [
       {
         id: "line",
         title: "1. Personal LINE notifications",
@@ -129,12 +124,12 @@ const TEXT = defineText({
           "In the Portal, open Notification channels",
           "Press Connect LINE. A QR code and a code appear (valid 15 minutes)",
           "Scan the QR code with your phone, or tap open the LINE link if you're already on your phone",
-          "LINE opens Iex.Notification's link page. Enter the email you use for the Portal and confirm",
-          "Add Iex.Notification as a friend if LINE asks (blocked or not a friend = no messages)",
+          "LINE opens the link page. Enter the email you use for the Portal and confirm",
+          `Add ${oa} as a friend if LINE asks (blocked or not a friend = no messages)`,
           "Back in the Portal press Done, refresh. The status becomes Connected",
           "Press Send me a test message to check",
         ],
-        notes: ["Links in LINE messages open in your phone's browser (Safari / Chrome), not inside LINE, so you stay signed in"],
+        notes: ["LINE notifications are only sent from your company's own LINE OA. If there is no Connect LINE button, an admin hasn't set it up yet (see section 5)", "Links in LINE messages open in your phone's browser (Safari / Chrome), not inside LINE, so you stay signed in"],
       },
       {
         id: "telegram",
@@ -180,16 +175,13 @@ const TEXT = defineText({
       },
       {
         id: "groups",
-        title: "5. Notifications to LINE groups / Discord channels",
+        title: "5. Company LINE OA, LINE groups and Discord channels",
         who: "Company admins",
         intro: "Send Task notifications into your team's group chats, instead of or as well as personal chats. A company can connect any number of LINE groups and Discord channels",
         steps: [
-          ...(groupsEnabled()
-            ? [
-                "LINE group: an admin opens Notification channels › Notification groups and presses + Connect a LINE group, which gives a /register command with a code (valid 24 hours, one code per group)",
-                "In the LINE group: tap the group name › Invite, find and invite Iex.Notification. Then anyone in the group sends the command, e.g. /register ABCD-2345, and the bot confirms",
-              ]
-            : ["LINE groups: coming soon"]),
+          "Company LINE OA (once; LINE doesn't work without it): an admin opens Notification channels › Notification groups › + Set up our company LINE OA and enters the Channel ID, Channel secret, Channel access token and LIFF ID as the form explains. Then turn on Use webhook in LINE Developers and press Verify until the status is Ready",
+          "LINE group: press + Connect a LINE group and name it, which gives a /register command with a code (valid 24 hours, one code per group)",
+          `In the LINE group: invite ${oa}. Then anyone in the group sends the command, e.g. /register ABCD-2345, and the bot confirms`,
           "Discord channel: in Discord, right-click the channel › Edit Channel › Integrations › Webhooks › New Webhook › Copy Webhook URL. In the Portal press + Add a Discord channel, paste it, name it and press Add",
           "Connected groups appear under Notification groups; press Test to try one. Repeat to add more",
           "In Task, add an Automation › Action: Send to group, and pick the group",
@@ -205,7 +197,7 @@ const TEXT = defineText({
         id: "help",
         title: "6. Not getting notifications?",
         steps: [
-          "On Notification channels the status should be Connected. If it says blocked, unblock Iex.Notification in LINE or the bot in Telegram",
+          "On Notification channels the status should be Connected. If it says blocked, unblock your company's LINE OA in LINE or the bot in Telegram",
           "Press Send me a test message. If it arrives, the channel works",
           "For Task notifications, check the switch in Task › My Account › Notifications",
           "The email you entered when connecting must be the one you use for the Portal and Task",
@@ -221,8 +213,9 @@ export default async function NotificationGuidePage({ params }: { params: Promis
   const { slug } = await params;
   const locale = await getLocale();
   const t = TEXT[locale];
-  await requireMember(slug);
-  const sections = t.sections();
+  const member = await requireMember(slug);
+  const oa = await lineChannelSummary(member.org.id);
+  const sections = t.sections(oa?.name ?? (locale === "th" ? "LINE OA ของบริษัท" : "your company's LINE OA"));
   const settings = withLocale(locale, orgPath(slug, "/notifications"));
 
   return (

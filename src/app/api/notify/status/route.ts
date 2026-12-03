@@ -2,6 +2,7 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { discordConfigured } from "@/lib/discord";
 import { HUB_CHANNELS, hubConfigured, hubUserChannels } from "@/lib/hub";
+import { lineChannelSummary, ownLineOnly } from "@/lib/line-oa";
 import { fromThisServer } from "@/lib/local-call";
 
 /**
@@ -23,7 +24,7 @@ export async function POST(req: Request) {
 
   const user = await db.user.findUnique({
     where: { email },
-    include: { discord: true, memberships: { include: { org: { select: { slug: true } } }, orderBy: { createdAt: "asc" } } },
+    include: { discord: true, memberships: { include: { org: { select: { id: true, slug: true } } }, orderBy: { createdAt: "asc" } } },
   });
   const ms = slug ? (user?.memberships ?? []).filter((m) => m.org.slug === slug) : (user?.memberships ?? []);
   const member = ms.find((m) => m.orgId === user?.lastOrgId) ?? ms[0];
@@ -34,7 +35,7 @@ export async function POST(req: Request) {
   if (!hubConfigured()) for (const c of HUB_CHANNELS) channels[c] = "off";
   else {
     try {
-      const hub = await hubUserChannels(member.org.slug, user.id);
+      const hub = ownLineOnly(await lineChannelSummary(member.org.id), await hubUserChannels(member.org.slug, user.id));
       primary = hub.primary;
       for (const c of new Set([...HUB_CHANNELS, ...Object.keys(hub.channels ?? {})])) channels[c] = hub.channels?.[c]?.status ?? "not_linked";
     } catch (err) {

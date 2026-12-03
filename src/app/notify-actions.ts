@@ -6,8 +6,8 @@ import { revalidatePath } from "next/cache";
 import { realUser, requireMember } from "@/lib/context";
 import { db } from "@/lib/db";
 import { addDiscordGroup, DiscordWebhookError, isDiscordGroupId, removeDiscordGroup, sendToGroups } from "@/lib/groups";
-import { createGroupCode, createLinkKey, deactivateHubUser, HubError, hubGroupsEnabled, setHubPrimary, unlinkHubGroup, type HubChannel } from "@/lib/hub";
-import { LineOaError, removeLineChannel, resyncLineChannel, saveLineChannel } from "@/lib/line-oa";
+import { createGroupKey, createLinkKey, deactivateHubUser, HubError, hubConfigured, hubConnections, setHubPrimary, unlinkHubGroup, type HubChannel } from "@/lib/hub";
+import { lineChannelSummary, LineOaError, removeLineChannel, resyncLineChannel, saveLineChannel } from "@/lib/line-oa";
 import { notify } from "@/lib/notify";
 import { defineText } from "@/i18n";
 import { getLocale } from "@/i18n/server";
@@ -26,9 +26,12 @@ const TEXT = defineText({
     failed: "ส่งไม่สำเร็จ ลองใหม่อีกครั้ง",
     adminOnly: "เฉพาะ admin ของบริษัท",
     groupsOff: "การส่งเข้ากลุ่ม LINE ยังไม่เปิดให้ใช้งาน",
+    noOa: "บริษัทยังไม่ได้ตั้งค่า LINE OA ของบริษัท ให้ admin ตั้งค่าก่อน",
+    oaNotActive: "LINE OA ของบริษัทยังไม่พร้อม ตรวจว่าเปิด Use webhook ใน LINE Developers แล้วกด Verify",
+    groupName: "ใส่ชื่อกลุ่ม",
     groupTest: (name: string) => `ทดสอบการแจ้งเตือนเข้ากลุ่ม "${name}" จาก iExcellence Portal ✓`,
     groupSent: "ส่งเข้ากลุ่มแล้ว",
-    groupLeft: "บอทไม่อยู่ในกลุ่มนี้แล้ว เชิญ Iex.Notification กลับเข้ากลุ่ม",
+    groupLeft: "บอทไม่อยู่ในกลุ่มนี้แล้ว เชิญ LINE OA ของบริษัทกลับเข้ากลุ่ม",
     discordLeft: "Webhook นี้ถูกลบใน Discord แล้ว ลบแล้วเพิ่มใหม่",
     webhook: {
       invalid: "ลิงก์ไม่ใช่ Webhook URL ของ Discord (https://discord.com/api/webhooks/…)",
@@ -37,9 +40,10 @@ const TEXT = defineText({
       unreachable: "ติดต่อ Discord ไม่ได้ ลองใหม่อีกครั้ง",
     },
     lineOa: {
-      invalid: "ข้อมูลไม่ครบหรือรูปแบบไม่ถูกต้อง: Channel ID เป็นตัวเลข, Channel secret 32 ตัวอักษร, Channel access token (long-lived)",
+      invalid: "ข้อมูลไม่ครบหรือรูปแบบไม่ถูกต้อง: Channel ID เป็นตัวเลข, Channel secret 32 ตัวอักษร, Channel access token (long-lived), LIFF ID เช่น 1234567891-AbCdEf",
       bad_token: "LINE ไม่รับ Channel access token นี้ (หมดอายุหรือถูกออกใหม่แล้ว) ออก token ใหม่ใน LINE Developers",
       channel_mismatch: "Channel access token นี้ไม่ใช่ของ Channel ID ที่กรอก",
+      hub_unreachable: "ติดต่อระบบแจ้งเตือน (Hub) ไม่ได้ ยังไม่ได้ลบ OA ลองใหม่อีกครั้ง",
       unreachable: "ติดต่อ LINE ไม่ได้ ลองใหม่อีกครั้ง",
     },
   },
@@ -54,9 +58,12 @@ const TEXT = defineText({
     failed: "Sending failed. Please try again.",
     adminOnly: "Company admins only.",
     groupsOff: "LINE groups are not available yet.",
+    noOa: "Your company hasn't set up its LINE OA yet. A company admin has to do that first.",
+    oaNotActive: "The company's LINE OA isn't ready. Check that Use webhook is on in LINE Developers, then press Verify.",
+    groupName: "Enter a group name.",
     groupTest: (name: string) => `Test notification to "${name}" from iExcellence Portal ✓`,
     groupSent: "Sent to the group",
-    groupLeft: "The bot is no longer in this group. Invite Iex.Notification back into it.",
+    groupLeft: "The bot is no longer in this group. Invite your company's LINE OA back into it.",
     discordLeft: "This webhook was deleted in Discord. Remove it and add a new one.",
     webhook: {
       invalid: "That isn't a Discord webhook URL (https://discord.com/api/webhooks/…)",
@@ -65,9 +72,10 @@ const TEXT = defineText({
       unreachable: "Can't reach Discord. Please try again.",
     },
     lineOa: {
-      invalid: "Missing or malformed: Channel ID is numeric, Channel secret is 32 characters, plus a long-lived Channel access token.",
+      invalid: "Missing or malformed: Channel ID is numeric, Channel secret is 32 characters, a long-lived Channel access token, and a LIFF ID such as 1234567891-AbCdEf.",
       bad_token: "LINE rejected this Channel access token (expired or reissued). Issue a new one in LINE Developers.",
       channel_mismatch: "This Channel access token belongs to a different Channel ID.",
+      hub_unreachable: "Can't reach the notification service (Hub), so the OA was not removed. Please try again.",
       unreachable: "Can't reach LINE. Please try again.",
     },
   },
@@ -75,6 +83,10 @@ const TEXT = defineText({
 
 function isChannel(v: string): v is HubChannel {
   return v === "line" || v === "telegram";
+}
+
+async function oaActive(orgSlug: string) {
+  return (await hubConnections(orgSlug)).some((c) => c.status === "active");
 }
 
 async function notActing() {
@@ -88,7 +100,14 @@ export async function requestLinkKey(slug: string, channel: string): Promise<Lin
   if (!isChannel(channel)) return { error: t.badChannel };
   if (!(await notActing())) return { error: t.acting };
   try {
+    // LINE links only through the company's own OA, never the Hub's shared one.
+    const oa = channel === "line" ? await lineChannelSummary(member.org.id) : null;
+    if (channel === "line") {
+      if (!oa?.ready) return { error: t.noOa };
+      if (!(await oaActive(member.org.slug))) return { error: t.oaNotActive };
+    }
     const k = await createLinkKey(member.org, member.user);
+    if (oa && !k.liffUrl?.includes(oa.liffId!)) return { error: t.oaNotActive };
     const url = channel === "line" ? k.liffUrl : k.telegramUrl;
     if (!url) return { error: t.off(channel === "telegram" ? "Telegram" : "LINE") };
     return { url, key: k.key, expiresAt: k.expiresAt, qr: await QRCode.toDataURL(url, { margin: 1, width: 240 }) };
@@ -151,16 +170,25 @@ async function requireGroupAdmin(slug: string) {
   return { member, t, error: undefined };
 }
 
-/** "Connect a LINE group": a one-time `/register <code>` (24 hours) to type in the group. */
-export async function requestGroupLinkKey(slug: string): Promise<GroupKeyState> {
+/**
+ * "Connect a LINE group": a one-time `/register <key>` (24 hours) to type in the group. With `groupRef` an
+ * existing group is registered again (it keeps its id, so Task Automations keep working).
+ */
+export async function requestGroupLinkKey(slug: string, name: string, groupRef?: string): Promise<GroupKeyState> {
   const { member, t, error } = await requireGroupAdmin(slug);
   if (error) return { error };
-  if (!hubGroupsEnabled()) return { error: t.groupsOff };
+  if (!hubConfigured()) return { error: t.groupsOff };
+  const clean = name.trim().slice(0, 100);
+  if (!clean) return { error: t.groupName };
+  if (groupRef && !/^[A-Za-z0-9_-]{1,64}$/.test(groupRef)) return { error: t.failed };
   try {
-    const k = await createGroupCode(member.org);
-    return { key: k.code, command: k.command, expiresAt: k.expiresAt };
+    if (!(await lineChannelSummary(member.org.id))?.ready) return { error: t.noOa };
+    // While the OA is not active the Hub would bind the group to its shared OA.
+    if (!(await oaActive(member.org.slug))) return { error: t.oaNotActive };
+    const k = await createGroupKey(member.org, groupRef ?? `lg_${randomUUID().replaceAll("-", "")}`, clean);
+    return { key: k.key, command: `/register ${k.key}`, expiresAt: k.expiresAt };
   } catch (err) {
-    console.error("[notify] group code failed:", err);
+    console.error("[notify] group key failed:", err);
     return { error: t.unreachable };
   }
 }
@@ -185,7 +213,7 @@ export async function unlinkGroup(slug: string, groupId: string) {
   if (error) return;
   try {
     if (isDiscordGroupId(groupId)) await removeDiscordGroup(member.org.id, groupId);
-    else if (hubGroupsEnabled()) await unlinkHubGroup(member.org.slug, groupId);
+    else if (hubConfigured()) await unlinkHubGroup(member.org.slug, groupId);
   } catch (err) {
     console.error("[notify] group unlink failed:", err);
   }
@@ -206,14 +234,19 @@ export async function sendGroupTest(slug: string, groupId: string, name: string)
   }
 }
 
-/** "Use our own LINE OA for groups": verified with LINE, stored encrypted, then handed to the Hub. */
+/** The company's own LINE OA: verified with LINE, stored encrypted, then registered with the Hub. */
 export async function saveLineChannelAction(slug: string, _prev: { error?: string; ok?: boolean } | null, form: FormData): Promise<{ error?: string; ok?: boolean }> {
   const { member, t, error } = await requireGroupAdmin(slug);
   if (error) return { error };
   try {
     await saveLineChannel(
       member.org,
-      { channelId: String(form.get("channelId") ?? ""), channelSecret: String(form.get("channelSecret") ?? ""), accessToken: String(form.get("accessToken") ?? "") },
+      {
+        channelId: String(form.get("channelId") ?? ""),
+        channelSecret: String(form.get("channelSecret") ?? ""),
+        accessToken: String(form.get("accessToken") ?? ""),
+        liffId: String(form.get("liffId") ?? ""),
+      },
       member.user.email,
     );
   } catch (err) {
@@ -232,9 +265,15 @@ export async function resyncLineChannelAction(slug: string) {
   revalidatePath("/", "layout");
 }
 
-export async function removeLineChannelAction(slug: string) {
-  const { member, error } = await requireGroupAdmin(slug);
-  if (error) return;
-  await removeLineChannel(member.org).catch((err) => console.error("[notify] remove LINE OA failed:", err));
+export async function removeLineChannelAction(slug: string): Promise<{ ok?: boolean; error?: string }> {
+  const { member, t, error } = await requireGroupAdmin(slug);
+  if (error) return { error };
+  try {
+    await removeLineChannel(member.org);
+  } catch (err) {
+    console.error("[notify] remove LINE OA failed:", err);
+    return { error: err instanceof LineOaError ? t.lineOa[err.code] : t.failed };
+  }
   revalidatePath("/", "layout");
+  return { ok: true };
 }

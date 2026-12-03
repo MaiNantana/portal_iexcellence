@@ -1,6 +1,7 @@
 // Client for the Notification Hub (LINE / Telegram). Server-side only: HUB_API_KEY must never reach the browser.
-// API reference: NOTIFICATION-HUB × Portal handoff (2026-11-20). Production Hub runs on the same server at
+// API reference: NOTIFICATION-HUB × Portal handoff (2026-11-30). Production Hub runs on the same server at
 // http://127.0.0.1:4100; /v1 is not reachable through the public notify.iexcellence.cloud host.
+// LINE is only ever sent through the company's OWN LINE OA (lib/line-oa.ts); the Hub's shared OA is not used.
 
 export type HubChannel = "line" | "telegram";
 export const HUB_CHANNELS: HubChannel[] = ["line", "telegram"];
@@ -10,17 +11,9 @@ export type HubRecipientStatus = "sent" | "not_linked" | "blocked" | "failed";
 export type HubUserChannels = {
   userId: string;
   primary: HubChannel | null;
-  channels: Partial<Record<string, { status: HubChannelStatus; linkedAt?: string }>>;
+  /** `oa` (LINE only): Basic ID of the LINE OA the link was made through. */
+  channels: Partial<Record<string, { status: HubChannelStatus; linkedAt?: string; oa?: string | null }>>;
 };
-
-/**
- * A company's own LINE OA (lib/line-oa.ts), used for GROUPS only: a group has no email to link with, so the
- * OA's token is what ties a company's groups to the Hub. When a company has one, every group push carries it
- * as `line` and the Hub pushes through that OA instead of Iex.Notification. Companies without one send exactly
- * what they sent before (no `line` field). Personal notifications (/v1/events) are unchanged: people still
- * link by email with Iex.Notification. See docs/HUB-LINE-OA-REQUEST.md.
- */
-export type HubLineCredentials = { channelId: string; accessToken: string };
 
 export type HubLinkKey = { key: string; liffUrl?: string; telegramUrl?: string; expiresAt: string };
 export type HubRecipient = { user: string; status: HubRecipientStatus; channel?: HubChannel; error?: string };
@@ -192,108 +185,96 @@ export async function setHubPrimary(orgSlug: string, userId: string, channel: Hu
   await hub("PUT", `/v1/users/${encodeURIComponent(userId)}/primary`, { company: company(orgSlug), channel });
 }
 
-// ---- LINE groups: the Hub's Admin API (ADMIN-GROUPS-API, live on prod 2026-11-24) ----
-// https://notify.iexcellence.cloud/api/admin with `x-admin-key`. That key works for EVERY company, so
-// Portal checks the caller's company itself and only ever passes that company here.
-// Each Portal company gets one Hub "department" (named after the company); every group registered with
-// one of its codes belongs to it, so a company can have any number of LINE groups.
-// Telegram groups are not in the Hub yet.
+// ---- A company's own LINE OA (Connection APIs) ----
 
-export type HubGroup = { groupId: string; name: string; status: "connected" | "left" };
-export type HubGroupCode = { code: string; expiresAt: string; command: string };
+export type HubConnectionStatus = "pending_webhook" | "active" | "invalid_token";
+export type HubConnection = {
+  connectionId: string;
+  channel: string;
+  channelId: string;
+  basicId?: string;
+  displayName?: string;
+  liffId?: string | null;
+  status: HubConnectionStatus;
+  webhookUrl?: string;
+  /** People / groups still linked through another OA. */
+  migration?: { usersPending: number; groupsPending: number };
+};
 
-export function hubGroupsEnabled() {
-  return Boolean(process.env.HUB_ADMIN_URL && process.env.HUB_ADMIN_KEY);
+export async function hubConnections(orgSlug: string) {
+  const { data } = await hub<{ connections: HubConnection[] }>("GET", `/v1/channel-connections?company=${encodeURIComponent(company(orgSlug))}`);
+  return (data.connections ?? []).filter((c) => c.channel === "line");
 }
 
-async function hubAdmin<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const base = process.env.HUB_ADMIN_URL;
-  const key = process.env.HUB_ADMIN_KEY;
-  if (!base || !key) throw new HubError(0, "not_configured", "HUB_ADMIN_URL / HUB_ADMIN_KEY are not set");
-  const res = await fetch(`${base.replace(/\/+$/, "")}${path}`, {
-    method,
-    headers: { "x-admin-key": key, "Content-Type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-    signal: AbortSignal.timeout(20_000),
-    cache: "no-store",
+type ConnectionSecrets = { channelSecret: string; channelAccessToken: string; liffId: string };
+
+/** Hands the company's OA (token included) to the Hub; /v1/events for this company is then sent with it. */
+export async function createHubConnection(org: { slug: string; name: string }, input: ConnectionSecrets & { channelId: string }) {
+  const { data } = await hub<HubConnection>("POST", "/v1/channel-connections", {
+    company: company(org.slug),
+    companyName: org.name.slice(0, 100),
+    channel: "line",
+    ...input,
   });
-  const data = (await res.json().catch(() => ({}))) as T & { error?: string; message?: string };
-  if (!res.ok) throw new HubError(res.status, data?.error ?? "http_error", data?.message ?? `Hub admin ${method} ${path} → ${res.status}`);
   return data;
 }
 
-/** The company's Hub department, created on first use. */
-async function companyDepartment(org: { slug: string; name: string }) {
-  const find = async () =>
-    (await hubAdmin<{ departments: { id: number; name: string }[] }>("GET", `/departments?company=${encodeURIComponent(company(org.slug))}`)).departments ?? [];
-  const existing = await find();
-  if (existing.length) return existing[0].id;
-  try {
-    const { department } = await hubAdmin<{ department: { id: number } }>("POST", "/departments", { company: company(org.slug), name: (org.name || org.slug).slice(0, 100) });
-    return department.id;
-  } catch (err) {
-    if (err instanceof HubError && err.code === "department_exists") return (await find())[0].id;
-    throw err;
-  }
+export async function updateHubConnection(org: { slug: string; name: string }, connectionId: string, input: ConnectionSecrets) {
+  const { data } = await hub<HubConnection>("PUT", `/v1/channel-connections/${encodeURIComponent(connectionId)}`, {
+    company: company(org.slug),
+    companyName: org.name.slice(0, 100),
+    ...input,
+  });
+  return data;
 }
 
-/** One-time code (24 h): invite the LINE OA into the group, then type `/register <code>` there. */
-export async function createGroupCode(org: { slug: string; name: string }): Promise<HubGroupCode> {
-  const departmentId = await companyDepartment(org);
-  const { code } = await hubAdmin<{ code: { code: string; expires_at: string } }>("POST", "/group-codes", { departmentId, ttlHours: 24 });
-  return { code: code.code, expiresAt: code.expires_at, command: `/register ${code.code}` };
+/** Removes the OA from the Hub: everyone and every group linked through it is unlinked. */
+export async function deleteHubConnection(orgSlug: string, connectionId: string) {
+  await hub("DELETE", `/v1/channel-connections/${encodeURIComponent(connectionId)}`, { company: company(orgSlug) });
 }
 
-/** The company's LINE groups (active or left; unlinked ones are not listed). */
-export async function hubGroups(orgSlug: string): Promise<HubGroup[]> {
-  const { groups } = await hubAdmin<{ groups: { group_id: string; group_name: string | null; status: string }[] }>(
-    "GET",
-    `/groups?company=${encodeURIComponent(company(orgSlug))}`,
-  );
-  return (groups ?? [])
-    .filter((g) => g.status === "active" || g.status === "left")
-    .map((g) => ({ groupId: g.group_id, name: g.group_name || "LINE group", status: g.status === "active" ? "connected" : "left" }));
+// ---- LINE groups (G1–G4) ----
+
+export type HubGroup = { groupRef: string; name: string; status: "active" | "left"; lineGroupName?: string; oa?: string | null };
+
+/** G1: one-time key (24 h): invite the company's OA into the group, then type `/register <key>` there. */
+export async function createGroupKey(org: { slug: string; name: string }, groupRef: string, name: string) {
+  const { data } = await hub<{ key: string; groupRef: string; expiresAt: string }>("POST", "/v1/group-keys", {
+    company: company(org.slug),
+    companyName: org.name.slice(0, 100),
+    groupRef,
+    name: name.slice(0, 100),
+  });
+  return data;
 }
 
-/** Stop sending to a group (the OA stays in it). Only unlinks it if it belongs to this company. */
-export async function unlinkHubGroup(orgSlug: string, groupId: string) {
-  const data = await hubAdmin<{ unlinked: boolean }>("POST", `/groups/${encodeURIComponent(groupId)}/unlink`, { company: company(orgSlug) });
+/** G2: the company's registered groups. */
+export async function hubGroups(orgSlug: string) {
+  const { data } = await hub<{ groups: HubGroup[] }>("GET", `/v1/groups?company=${encodeURIComponent(company(orgSlug))}`);
+  return data.groups ?? [];
+}
+
+/** G3: stop sending to a group (the OA stays in it). */
+export async function unlinkHubGroup(orgSlug: string, groupRef: string) {
+  const { data } = await hub<{ unlinked: boolean }>("POST", `/v1/groups/${encodeURIComponent(groupRef)}/unlink`, { company: company(orgSlug) });
   return data.unlinked;
 }
 
-/** One text into one LINE group. The caller must have checked the group is this company's. */
-export async function pushHubGroup(groupId: string, text: string, line?: HubLineCredentials | null): Promise<"sent" | "left"> {
-  try {
-    const { results } = await hubAdmin<{ results: { groupId: string; ok: boolean }[] }>("POST", "/push-group", {
-      groupId,
-      text: openLinksInExternalBrowser(text).slice(0, 5000),
-      ...(line ? { line } : {}),
-    });
-    if (results?.some((r) => r.ok)) return "sent";
-    throw new HubError(502, "push_failed", "LINE did not accept the message");
-  } catch (err) {
-    if (err instanceof HubError && err.code === "no_active_group") return "left";
-    throw err;
-  }
-}
-
-// ---- A company's own LINE OA (docs/HUB-LINE-OA-REQUEST.md; not live in the Hub yet) ----
-
-/** Hands the company's OA to the Hub (it needs the secret to verify that OA's webhook). Replaces any earlier one. */
-export async function putHubLineChannel(
-  org: { slug: string; name: string },
-  creds: { channelId: string; channelSecret: string; accessToken: string },
-): Promise<{ webhookUrl?: string }> {
-  const departmentId = await companyDepartment(org);
-  const data = await hubAdmin<{ webhookUrl?: string; webhook_url?: string }>("PUT", "/line-channel", {
-    company: company(org.slug),
-    departmentId,
-    ...creds,
-  });
-  return { webhookUrl: data.webhookUrl ?? data.webhook_url };
-}
-
-/** The company goes back to Iex.Notification. */
-export async function deleteHubLineChannel(orgSlug: string) {
-  await hubAdmin("DELETE", `/line-channel?company=${encodeURIComponent(company(orgSlug))}`);
+/** G4: one text into one LINE group (the Hub adds `[companyName]`). The same idempotencyKey = no duplicate. */
+export async function sendHubGroup(org: { slug: string; name: string }, groupRef: string, text: string, idempotencyKey: string) {
+  const { data } = await hub<{ groups?: { group: string; status: "sent" | "not_linked" | "left" | "failed"; error?: string }[] }>(
+    "POST",
+    "/v1/events",
+    {
+      company: company(org.slug),
+      companyName: org.name.slice(0, 100),
+      event: "common.announcement",
+      to: { groups: [groupRef] },
+      data: { text: openLinksInExternalBrowser(text).slice(0, 4900) },
+    },
+    { timeoutMs: 90_000, idempotencyKey },
+  );
+  const result = data.groups?.find((g) => g.group === groupRef);
+  if (!result) throw new HubError(502, "no_result", "The Hub returned no result for the group");
+  return result;
 }

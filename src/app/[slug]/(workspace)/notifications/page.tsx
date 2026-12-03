@@ -1,13 +1,13 @@
 import Link from "next/link";
-import { choosePrimary, removeLineChannelAction, resyncLineChannelAction, unlinkChannel, unlinkGroup } from "@/app/notify-actions";
+import { choosePrimary, resyncLineChannelAction, unlinkChannel, unlinkGroup } from "@/app/notify-actions";
 import { ConfirmButton } from "@/components/ConfirmButton";
-import { AddDiscordGroupForm, ConnectChannelButton, ConnectGroupButton, GroupTestButton, LineOaForm, TestNotificationButton } from "@/components/NotifyConnect";
+import { AddDiscordGroupForm, ConnectChannelButton, ConnectGroupButton, GroupTestButton, LineOaForm, RemoveLineOaButton, TestNotificationButton } from "@/components/NotifyConnect";
 import { orgPath, requireMember } from "@/lib/context";
 import { db } from "@/lib/db";
 import { discordConfigured } from "@/lib/discord";
 import { companyGroups, type NotifyGroup } from "@/lib/groups";
-import { lineChannelSummary } from "@/lib/line-oa";
-import { HUB_CHANNELS, hubConfigured, hubGroupsEnabled, hubUserChannels, type HubUserChannels } from "@/lib/hub";
+import { lineChannelSummary, ownLineOnly } from "@/lib/line-oa";
+import { HUB_CHANNELS, hubConfigured, hubConnections, hubUserChannels, type HubConnection, type HubUserChannels } from "@/lib/hub";
 import { defineText, withLocale } from "@/i18n";
 import { getLocale } from "@/i18n/server";
 
@@ -32,6 +32,9 @@ const TEXT = defineText({
     connected: "เชื่อมแล้ว",
     blocked: (name: string) => `เชื่อมแล้ว แต่บล็อกบัญชีแจ้งเตือนอยู่ · ปลดบล็อกใน ${name}`,
     notConnected: "ยังไม่เชื่อม",
+    lineNoOa: "บริษัทยังไม่ได้ตั้งค่า LINE OA ของบริษัท จึงยังใช้แจ้งเตือนทาง LINE ไม่ได้",
+    lineStale: "การเชื่อมเดิมใช้ไม่ได้แล้ว · เชื่อมใหม่กับ LINE OA ของบริษัท",
+    lineVia: (oa: string) => `ส่งจาก ${oa}`,
     makePrimary: "ใช้เป็นช่องทางหลัก",
     unlinkConfirm: (name: string) => `ยกเลิกการรับแจ้งเตือนทาง ${name}?`,
     unlink: "ยกเลิก",
@@ -41,26 +44,31 @@ const TEXT = defineText({
     connectDiscord: "เชื่อม Discord",
     groups: "กลุ่มแจ้งเตือน",
     groupsLead: "ให้แจ้งเตือนจาก Task ส่งเข้ากลุ่ม LINE และช่อง Discord ของทีม เชื่อมได้หลายกลุ่ม แล้วเลือกกลุ่มใน Automation ของ Task เห็นเฉพาะ admin ของบริษัท",
-    lineSoon: "กลุ่ม LINE ยังไม่เปิดให้ใช้งาน",
+    lineSoon: "กลุ่ม LINE: ตั้งค่า LINE OA ของบริษัทก่อน",
     telegramSoon: "กลุ่ม Telegram: เร็ว ๆ นี้ (รอผู้ให้บริการระบบแจ้งเตือน)",
     groupsGuide: "ขั้นตอนเชื่อมกลุ่ม ›",
     summary: "ภาพรวมการเชื่อมต่อของบริษัท ›",
     noGroups: "ยังไม่มีกลุ่มที่เชื่อมไว้",
-    groupLeft: "บอทออกจากกลุ่มแล้ว · เชิญ Iex.Notification กลับเข้ากลุ่ม",
+    groupLeft: "บอทออกจากกลุ่มแล้ว · เชิญ LINE OA ของบริษัทกลับเข้ากลุ่ม",
+    groupReconnect: "ยังผูกกับ OA อื่น · ไม่มีการส่งจนกว่าจะเชื่อมใหม่",
     discordLeft: "Webhook ถูกลบใน Discord แล้ว · ลบแล้วเพิ่มใหม่",
     unlinkGroupConfirm: (name: string) => `เลิกส่งแจ้งเตือนเข้า "${name}"?`,
-    quota: "LINE นับโควตาข้อความตามจำนวนสมาชิกในกลุ่ม ส่ง 1 ครั้งเข้ากลุ่ม 20 คน = 20 ข้อความ · Discord ไม่จำกัด",
-    oa: "LINE OA ที่ใช้ส่งเข้ากลุ่ม",
-    oaDefault: "Iex.Notification (ค่าเริ่มต้น) · ใช้ LINE OA ของบริษัทเองได้ ข้อความในกลุ่มจะมาจาก OA ของบริษัท และนับโควตาในแพ็กเกจของบริษัท",
+    quota: "LINE นับโควตาข้อความของ OA บริษัทตามจำนวนสมาชิกในกลุ่ม ส่ง 1 ครั้งเข้ากลุ่ม 20 คน = 20 ข้อความ · Discord ไม่จำกัด",
+    oa: "LINE OA ของบริษัท",
+    oaNone: "ยังไม่ได้ตั้งค่า · แจ้งเตือนทาง LINE ทั้งส่วนตัวและกลุ่มส่งจาก LINE OA ของบริษัทเท่านั้น",
     oaOwn: (name: string, id: string) => `${name} · Channel ID ${id}`,
-    oaSynced: "ส่งให้ระบบแจ้งเตือน (Hub) แล้ว",
+    oaNoLiff: "ต้องกรอก LIFF ID เพิ่ม กด แก้ไข / เปลี่ยน token",
+    oaStatus: {
+      active: "พร้อมใช้งาน",
+      pending_webhook: "รอยืนยัน Webhook · เปิด Use webhook ใน LINE Developers › Messaging API แล้วกด Verify",
+      invalid_token: "LINE ไม่รับ token แล้ว · กด แก้ไข / เปลี่ยน token",
+    },
+    oaPending: (users: number, groups: number) => `ยังต้องเชื่อมใหม่กับ OA นี้: ${users} คน, ${groups} กลุ่ม`,
     oaNotSynced: (code: string) =>
-      code === "hub_not_ready" ? "บันทึกแล้ว · ระบบแจ้งเตือน (Hub) ยังไม่รองรับ OA ของบริษัท จะใช้ได้เมื่อ Hub พร้อม" : `บันทึกแล้ว แต่ยังส่งให้ Hub ไม่สำเร็จ (${code})`,
+      code === "already_registered" ? "บันทึกแล้ว แต่ OA นี้ถูกลงทะเบียนไว้กับที่อื่นแล้ว" : `บันทึกแล้ว แต่ยังลงทะเบียนกับระบบแจ้งเตือน (Hub) ไม่สำเร็จ (${code})`,
     oaWebhook: "Webhook URL ของ OA (ตั้งให้อัตโนมัติแล้ว)",
     oaWebhookFail: "ตั้ง Webhook URL ให้ OA อัตโนมัติไม่สำเร็จ · ใส่ URL นี้เองใน LINE Developers › Messaging API › Webhook URL",
-    oaResync: "ส่งให้ Hub อีกครั้ง",
-    oaRemove: "เลิกใช้ OA นี้",
-    oaRemoveConfirm: "กลับไปใช้ Iex.Notification? กลุ่มที่เชื่อมผ่าน OA ของบริษัทจะไม่ได้รับแจ้งเตือนจนกว่าจะเชื่อมใหม่",
+    oaResync: "ลงทะเบียนกับ Hub อีกครั้ง",
   },
   en: {
     discord: {
@@ -80,6 +88,9 @@ const TEXT = defineText({
     connected: "Connected",
     blocked: (name: string) => `Connected, but the notification account is blocked · unblock it in ${name}`,
     notConnected: "Not connected",
+    lineNoOa: "Your company hasn't set up its LINE OA yet, so LINE notifications aren't available.",
+    lineStale: "Your earlier connection no longer works · connect again with your company's LINE OA",
+    lineVia: (oa: string) => `Sent from ${oa}`,
     makePrimary: "Make main channel",
     unlinkConfirm: (name: string) => `Stop notifications on ${name}?`,
     unlink: "Disconnect",
@@ -89,26 +100,31 @@ const TEXT = defineText({
     connectDiscord: "Connect Discord",
     groups: "Notification groups",
     groupsLead: "Send Task notifications into your team's LINE groups and Discord channels. Connect as many as you need, then pick one in a Task Automation. Only company admins see this.",
-    lineSoon: "LINE groups are not available yet",
+    lineSoon: "LINE groups: set up your company LINE OA first",
     telegramSoon: "Telegram groups: coming soon (waiting for the notification provider)",
     groupsGuide: "How to connect a group ›",
     summary: "Company connection overview ›",
     noGroups: "No groups connected yet",
-    groupLeft: "The bot left the group · invite Iex.Notification back",
+    groupLeft: "The bot left the group · invite your company's LINE OA back",
+    groupReconnect: "Still bound to another OA · nothing is sent until you reconnect it",
     discordLeft: "The webhook was deleted in Discord · remove it and add a new one",
     unlinkGroupConfirm: (name: string) => `Stop notifications to "${name}"?`,
-    quota: "LINE counts messages per group member: one message to a 20-person group = 20 messages. Discord has no quota.",
-    oa: "LINE OA for groups",
-    oaDefault: "Iex.Notification (default) · You can use your company's own LINE OA: group messages then come from your OA and count against your own LINE plan.",
+    quota: "LINE counts your OA's quota per group member: one message to a 20-person group = 20 messages. Discord has no quota.",
+    oa: "Company LINE OA",
+    oaNone: "Not set up · LINE notifications, personal and group, are only sent from your company's own LINE OA.",
     oaOwn: (name: string, id: string) => `${name} · Channel ID ${id}`,
-    oaSynced: "Handed to the notification service (Hub)",
+    oaNoLiff: "A LIFF ID is needed: press Edit / replace token",
+    oaStatus: {
+      active: "Ready",
+      pending_webhook: "Waiting for the webhook · turn on Use webhook in LINE Developers › Messaging API and press Verify",
+      invalid_token: "LINE no longer accepts the token · press Edit / replace token",
+    },
+    oaPending: (users: number, groups: number) => `Still to reconnect with this OA: ${users} people, ${groups} groups`,
     oaNotSynced: (code: string) =>
-      code === "hub_not_ready" ? "Saved · the notification service (Hub) doesn't support company OAs yet; it will work once the Hub does" : `Saved, but not handed to the Hub yet (${code})`,
+      code === "already_registered" ? "Saved, but this OA is already registered elsewhere" : `Saved, but not registered with the notification service (Hub) yet (${code})`,
     oaWebhook: "The OA's webhook URL (set for you)",
     oaWebhookFail: "Couldn't set the OA's webhook URL automatically · enter this URL in LINE Developers › Messaging API › Webhook URL",
-    oaResync: "Send to the Hub again",
-    oaRemove: "Stop using this OA",
-    oaRemoveConfirm: "Go back to Iex.Notification? Groups connected through your OA stop receiving notifications until connected again.",
+    oaResync: "Register with the Hub again",
   },
 });
 
@@ -126,11 +142,16 @@ export default async function NotificationsPage({
   const locale = await getLocale();
   const t = TEXT[locale];
 
+  // LINE only counts through the company's own OA.
+  const oa = await lineChannelSummary(member.org.id);
   let hub: HubUserChannels | null = null;
+  let staleLine = false;
   let hubError = false;
   if (hubConfigured()) {
     try {
-      hub = await hubUserChannels(member.org.slug, member.userId);
+      const own = ownLineOnly(oa, await hubUserChannels(member.org.slug, member.userId));
+      hub = own;
+      staleLine = own.stale;
     } catch (err) {
       console.error("[notifications] Hub status failed:", err);
       hubError = true;
@@ -143,11 +164,18 @@ export default async function NotificationsPage({
 
   // Company admins: the company's LINE groups (Hub) and Discord channels (webhooks), any number of each.
   const isAdmin = member.role === "ADMIN";
-  const lineOn = hubGroupsEnabled();
+  const lineOn = Boolean(oa?.ready) && hubConfigured();
   let groups: NotifyGroup[] = [];
   let groupsError = false;
   if (isAdmin) ({ groups, hubError: groupsError } = await companyGroups(member.org));
-  const oa = isAdmin ? await lineChannelSummary(member.org.id) : null;
+  let connection: HubConnection | undefined;
+  if (isAdmin && oa && hubConfigured()) {
+    try {
+      connection = (await hubConnections(member.org.slug))[0];
+    } catch (err) {
+      console.error("[notifications] Hub connection failed:", err);
+    }
+  }
 
   return (
     <article className="card panel article" style={{ maxWidth: 640 }}>
@@ -180,10 +208,13 @@ export default async function NotificationsPage({
                   <b>
                     {name} {primary && linked.length > 1 && t.primary}
                   </b>
-                  <small>{status === "connected" ? t.connected : status === "blocked" ? t.blocked(name) : t.notConnected}</small>
+                  <small>
+                    {status === "connected" ? t.connected : status === "blocked" ? t.blocked(name) : c !== "line" ? t.notConnected : !oa?.ready ? t.lineNoOa : staleLine ? t.lineStale : t.notConnected}
+                    {c === "line" && oa?.ready && ` · ${t.lineVia(oa.name)}`}
+                  </small>
                 </span>
                 {status === "not_linked" ? (
-                  (c === "line" || c === "telegram") && <ConnectChannelButton slug={slug} channel={c} />
+                  (c === "telegram" || (c === "line" && oa?.ready)) && <ConnectChannelButton slug={slug} channel={c} />
                 ) : (
                   <>
                     {!primary && linked.length > 1 && (
@@ -249,24 +280,23 @@ export default async function NotificationsPage({
           <div className="workrow" style={{ flexWrap: "wrap" }}>
             <span className="wtitle">
               <b>{t.oa}</b>
-              <small>{oa ? t.oaOwn(oa.botName ?? oa.basicId ?? "LINE OA", oa.channelId) : t.oaDefault}</small>
-              {oa && <small>{oa.hubSyncedAt ? t.oaSynced : t.oaNotSynced(oa.hubError ?? "hub_off")}</small>}
+              <small>{oa ? t.oaOwn(oa.name, oa.channelId) : t.oaNone}</small>
+              {oa && !oa.liffId && <small>{t.oaNoLiff}</small>}
+              {oa?.liffId && !oa.hubSyncedAt && <small>{t.oaNotSynced(oa.hubError ?? "hub_off")}</small>}
+              {connection && <small>{t.oaStatus[connection.status] ?? connection.status}</small>}
+              {connection?.migration && connection.migration.usersPending + connection.migration.groupsPending > 0 && (
+                <small>{t.oaPending(connection.migration.usersPending, connection.migration.groupsPending)}</small>
+              )}
             </span>
-            {oa && !oa.hubSyncedAt && lineOn && (
+            {oa?.liffId && hubConfigured() && connection?.status !== "active" && (
               <form action={resyncLineChannelAction.bind(null, slug)}>
                 <button className="btn tiny">{t.oaResync}</button>
               </form>
             )}
-            {oa && (
-              <form action={removeLineChannelAction.bind(null, slug)}>
-                <ConfirmButton className="btn tiny" message={t.oaRemoveConfirm}>
-                  {t.oaRemove}
-                </ConfirmButton>
-              </form>
-            )}
-            <LineOaForm slug={slug} replacing={Boolean(oa)} />
+            {oa && <RemoveLineOaButton slug={slug} />}
+            <LineOaForm slug={slug} current={oa ? { channelId: oa.channelId, liffId: oa.liffId } : undefined} />
           </div>
-          {oa?.hubWebhookUrl && (
+          {oa?.hubWebhookUrl && connection?.status !== "active" && (
             <p className="body" style={{ fontSize: 13 }}>
               {oa.hubError === "webhook_not_set" ? t.oaWebhookFail : t.oaWebhook}: <code>{oa.hubWebhookUrl}</code>
             </p>
@@ -277,8 +307,11 @@ export default async function NotificationsPage({
             <div key={g.groupId} className="workrow" style={{ flexWrap: "wrap" }}>
               <span className="wtitle">
                 <b>{g.name}</b>
-                <small>{g.status === "left" ? (g.channel === "discord" ? t.discordLeft : t.groupLeft) : `${NAMES[g.channel] ?? g.channel} · ${t.connected}`}</small>
+                <small>
+                  {g.reconnect ? t.groupReconnect : g.status === "left" ? (g.channel === "discord" ? t.discordLeft : t.groupLeft) : `${NAMES[g.channel] ?? g.channel} · ${t.connected}`}
+                </small>
               </span>
+              {g.reconnect && lineOn && <ConnectGroupButton slug={slug} oaName={oa!.name} group={{ id: g.groupId, name: g.name }} />}
               {g.status === "connected" && <GroupTestButton slug={slug} groupId={g.groupId} name={g.name} />}
               <form action={unlinkGroup.bind(null, slug, g.groupId)}>
                 <ConfirmButton className="btn tiny" message={t.unlinkGroupConfirm(g.name)}>
@@ -288,7 +321,7 @@ export default async function NotificationsPage({
             </div>
           ))}
           <div style={{ marginTop: 12, display: "flex", gap: 8, flexWrap: "wrap", alignItems: "flex-start" }}>
-            {lineOn ? <ConnectGroupButton slug={slug} oaName={oa?.botName ?? undefined} /> : <span className="chip warn">{t.lineSoon}</span>}
+            {lineOn ? <ConnectGroupButton slug={slug} oaName={oa!.name} /> : <span className="chip warn">{t.lineSoon}</span>}
             <AddDiscordGroupForm slug={slug} />
           </div>
           <p className="body" style={{ marginTop: 12, fontSize: 13 }}>{t.telegramSoon}</p>

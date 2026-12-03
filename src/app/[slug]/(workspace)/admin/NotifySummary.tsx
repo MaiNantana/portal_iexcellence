@@ -2,8 +2,8 @@ import Link from "next/link";
 import { db } from "@/lib/db";
 import { discordConfigured } from "@/lib/discord";
 import { companyGroups } from "@/lib/groups";
-import { hubConfigured, hubGroupsEnabled, hubLinks, type HubUserChannels } from "@/lib/hub";
-import { lineChannelSummary } from "@/lib/line-oa";
+import { hubConfigured, hubLinks, type HubUserChannels } from "@/lib/hub";
+import { lineChannelSummary, ownLineOnly } from "@/lib/line-oa";
 import { defineText, type Locale } from "@/i18n";
 
 // Admin Console › Notifications: one page that shows how the company is connected to LINE / Telegram /
@@ -20,18 +20,19 @@ const TEXT = defineText({
     channels: "ช่องทางที่เชื่อมต่อ",
     personal: "ส่วนตัว",
     groupsWord: "กลุ่ม",
-    line: (oa: string) => `ส่วนตัว: บัญชี Iex.Notification · กลุ่ม: ${oa}`,
+    line: (oa: string) => `ส่วนตัวและกลุ่ม: ${oa} (LINE OA ของบริษัท)`,
+    noOa: "ยังไม่ได้ตั้งค่า LINE OA ของบริษัท",
     telegram: "ส่วนตัว: บอท iExcellence · กลุ่ม: เร็ว ๆ นี้",
     discord: "ส่วนตัว: DM จากบอท iExcellence · ช่อง: Webhook ของช่อง",
     count: (n: number) => `${n} กลุ่ม`,
     on: "เปิดใช้งาน",
     off: "ยังไม่เปิด",
     soon: "เร็ว ๆ นี้",
-    oaWaiting: "OA ของบริษัทรอ Hub รองรับ",
     groups: "กลุ่มและช่อง",
     noGroups: "ยังไม่มีกลุ่มที่เชื่อมไว้",
     connected: "เชื่อมแล้ว",
     left: "บอทออกแล้ว",
+    reconnect: "ต้องเชื่อมใหม่",
     members: "สมาชิกและช่องทางส่วนตัว",
     member: "สมาชิก",
     none: "ยังไม่เชื่อมช่องทางใด",
@@ -48,18 +49,19 @@ const TEXT = defineText({
     channels: "Connected channels",
     personal: "Personal",
     groupsWord: "Groups",
-    line: (oa: string) => `Personal: Iex.Notification account · Groups: ${oa}`,
+    line: (oa: string) => `Personal and groups: ${oa} (the company's LINE OA)`,
+    noOa: "The company's LINE OA isn't set up",
     telegram: "Personal: iExcellence bot · Groups: coming soon",
     discord: "Personal: DMs from the iExcellence bot · Channels: channel webhooks",
     count: (n: number) => `${n} groups`,
     on: "On",
     off: "Not set up",
     soon: "Coming soon",
-    oaWaiting: "Company OA waiting for the Hub",
     groups: "Groups and channels",
     noGroups: "No groups connected yet",
     connected: "Connected",
     left: "Bot left",
+    reconnect: "Reconnect needed",
     members: "Members and personal channels",
     member: "Member",
     none: "No channel connected",
@@ -102,7 +104,8 @@ export async function NotifySummary({ org, base, locale }: { org: { id: string; 
   }
 
   const rows = members.map((m) => {
-    const l = links.get(m.userId);
+    const found = links.get(m.userId);
+    const l = found && ownLineOnly(oa, found);
     return { m, line: personal(l, "line"), telegram: personal(l, "telegram"), discord: Boolean(m.user.discord) };
   });
   const reachable = rows.filter((r) => r.line === "connected" || r.telegram === "connected" || r.discord).length;
@@ -116,7 +119,6 @@ export async function NotifySummary({ org, base, locale }: { org: { id: string; 
   // People with nothing connected go last, so the admin sees who still has to set up.
   rows.sort((a, b) => Number(!(a.line || a.telegram || a.discord)) - Number(!(b.line || b.telegram || b.discord)));
 
-  const oaName = oa ? (oa.botName ?? oa.basicId ?? "LINE OA") : "Iex.Notification";
   const status = (on: boolean, soon = false) => <span className={`chip ${on ? "" : soon ? "blue" : "gray"}`}>{on ? t.on : soon ? t.soon : t.off}</span>;
 
   return (
@@ -163,12 +165,11 @@ export async function NotifySummary({ org, base, locale }: { org: { id: string; 
           <div className="adcard">
             <div style={{ minWidth: 0 }}>
               <b>LINE</b>
-              <small>{t.line(oaName)}</small>
-              {oa && !oa.hubSyncedAt && <small>{t.oaWaiting}</small>}
+              <small>{oa?.ready ? t.line(oa.name) : t.noOa}</small>
             </div>
             <div style={{ display: "flex", gap: 6, flexWrap: "wrap", justifyContent: "flex-end" }}>
-              {status(hubConfigured())}
-              {hubGroupsEnabled() && <span className="chip gray">{t.count(lineGroups)}</span>}
+              {status(hubConfigured() && Boolean(oa?.ready))}
+              <span className="chip gray">{t.count(lineGroups)}</span>
             </div>
           </div>
           <div className="adcard">
@@ -200,7 +201,7 @@ export async function NotifySummary({ org, base, locale }: { org: { id: string; 
                 <b>{g.name}</b>
                 <small>{NAMES[g.channel]}</small>
               </div>
-              <span className={`chip ${g.status === "connected" ? "" : "warn"}`}>{g.status === "connected" ? t.connected : t.left}</span>
+              <span className={`chip ${g.status === "connected" ? "" : "warn"}`}>{g.status === "connected" ? t.connected : g.reconnect ? t.reconnect : t.left}</span>
             </div>
           ))}
         </section>

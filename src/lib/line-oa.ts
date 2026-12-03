@@ -1,15 +1,28 @@
-// A company's own LINE Official Account, used for LINE GROUPS. A group has no email to link with (people link
-// by email with Iex.Notification), so the OA's channel access token is what connects the company's groups
-// to the Hub. The credentials are kept here (AES-GCM, lib/secrets.ts) AND handed to the Hub: the Hub needs the
-// secret to verify that OA's webhook, and Portal passes the token along with every group push.
-// Hub side: docs/HUB-LINE-OA-REQUEST.md (not live yet; saving still works, the Hub hand-off is retried later).
+// A company's own LINE Official Account. LINE notifications (people and groups) are ONLY sent through it:
+// a company without one has no LINE, and links made through the Hub's shared OA are treated as not linked.
+// The admin enters Channel ID / secret / access token / LIFF ID; Portal keeps them (AES-GCM, lib/secrets.ts)
+// and registers them with the Hub (/v1/channel-connections). Sends then name the company and the recipients,
+// and the Hub sends with that company's token (/v1/events has no token field).
 
 import { db } from "@/lib/db";
-import { deleteHubLineChannel, HubError, hubGroupsEnabled, putHubLineChannel, type HubLineCredentials } from "@/lib/hub";
+import {
+  createHubConnection,
+  deleteHubConnection,
+  hubConfigured,
+  hubConnections,
+  hubLinks,
+  HubError,
+  sendHubEvent,
+  setHubPrimary,
+  updateHubConnection,
+  type HubCard,
+  type HubRecipient,
+  type HubUserChannels,
+} from "@/lib/hub";
 import { decryptSecret, encryptSecret } from "@/lib/secrets";
 
 export class LineOaError extends Error {
-  constructor(public code: "invalid" | "bad_token" | "channel_mismatch" | "unreachable") {
+  constructor(public code: "invalid" | "bad_token" | "channel_mismatch" | "unreachable" | "hub_unreachable") {
     super(code);
   }
 }
@@ -49,36 +62,65 @@ async function verify(channelId: string, accessToken: string) {
   return bot;
 }
 
-/** Hands the stored OA to the Hub and, when the Hub names a webhook URL, points the OA's webhook at it. */
+/** Registers (or updates) the stored OA in the Hub and points the OA's webhook at the Hub. */
 async function syncToHub(org: { id: string; slug: string; name: string }) {
   const row = await db.lineChannel.findUnique({ where: { orgId: org.id } });
-  if (!row || !hubGroupsEnabled()) return row;
-  const accessToken = decryptSecret(row.accessTokenEnc);
+  if (!row || !row.liffId || !hubConfigured()) return row;
   try {
-    const { webhookUrl } = await putHubLineChannel(org, { channelId: row.channelId, channelSecret: decryptSecret(row.channelSecretEnc), accessToken });
+    const accessToken = decryptSecret(row.accessTokenEnc);
+    const secrets = { channelSecret: decryptSecret(row.channelSecretEnc), channelAccessToken: accessToken, liffId: row.liffId };
+    const existing = (await hubConnections(org.slug))[0];
+    let connection;
+    if (existing && existing.channelId === row.channelId) {
+      connection = await updateHubConnection(org, existing.connectionId, secrets);
+    } else {
+      // A company has one OA: changing to another channel removes the old one first.
+      if (existing) await deleteHubConnection(org.slug, existing.connectionId);
+      connection = await createHubConnection(org, { channelId: row.channelId, ...secrets });
+    }
+    const webhookUrl = connection.webhookUrl ?? row.hubWebhookUrl;
     let hubError: string | null = null;
     if (webhookUrl) {
-      const res = await line("/v2/bot/channel/webhook/endpoint", accessToken, { method: "PUT", body: JSON.stringify({ endpoint: webhookUrl }) }).catch(() => null);
-      if (!res?.ok) hubError = "webhook_not_set";
+      const set = await line("/v2/bot/channel/webhook/endpoint", accessToken, { method: "PUT", body: JSON.stringify({ endpoint: webhookUrl }) }).catch(() => null);
+      if (!set?.ok) hubError = "webhook_not_set";
+      // Same as the console's "Verify": the first signed event makes the connection active in the Hub.
+      else await line("/v2/bot/channel/webhook/test", accessToken, { method: "POST", body: "{}" }).catch(() => null);
     }
-    return await db.lineChannel.update({ where: { id: row.id }, data: { hubSyncedAt: new Date(), hubError, hubWebhookUrl: webhookUrl ?? null } });
+    return await db.lineChannel.update({
+      where: { id: row.id },
+      data: {
+        hubSyncedAt: new Date(),
+        hubError,
+        hubWebhookUrl: webhookUrl ?? null,
+        hubConnectionId: connection.connectionId,
+        ...(connection.basicId ? { basicId: connection.basicId.slice(0, 191) } : {}),
+      },
+    });
   } catch (err) {
-    console.error(`[line-oa] Hub hand-off for ${org.slug} failed:`, err);
-    const code = err instanceof HubError ? (err.status === 404 ? "hub_not_ready" : err.code) : "hub_unreachable";
+    console.error(`[line-oa] Hub registration for ${org.slug} failed:`, err);
+    const code = err instanceof HubError ? err.code : "hub_unreachable";
     return await db.lineChannel.update({ where: { id: row.id }, data: { hubSyncedAt: null, hubError: code.slice(0, 191) } });
   }
 }
 
-/** Saves (or replaces) the company's OA after LINE confirms the token, then hands it to the Hub. */
+/** Saves (or replaces) the company's OA after LINE confirms the token, then registers it with the Hub. */
 export async function saveLineChannel(
   org: { id: string; slug: string; name: string },
-  input: { channelId: string; channelSecret: string; accessToken: string },
+  input: { channelId: string; channelSecret: string; accessToken: string; liffId: string },
   email: string,
 ) {
   const channelId = input.channelId.trim();
   const channelSecret = input.channelSecret.trim();
   const accessToken = input.accessToken.trim();
-  if (!/^\d{6,20}$/.test(channelId) || !/^[0-9a-f]{32}$/i.test(channelSecret) || accessToken.length < 40 || /\s/.test(accessToken)) {
+  const liffId = input.liffId.trim();
+  if (
+    !/^\d{6,20}$/.test(channelId) ||
+    !/^[0-9a-f]{32}$/i.test(channelSecret) ||
+    accessToken.length < 40 ||
+    accessToken.length > 1000 ||
+    /\s/.test(accessToken) ||
+    !/^\d{6,20}-[A-Za-z0-9]{6,16}$/.test(liffId)
+  ) {
     throw new LineOaError("invalid");
   }
   const bot = await verify(channelId, accessToken);
@@ -86,50 +128,91 @@ export async function saveLineChannel(
     channelId,
     channelSecretEnc: encryptSecret(channelSecret),
     accessTokenEnc: encryptSecret(accessToken),
+    liffId,
     botName: bot.displayName?.slice(0, 191) ?? null,
     basicId: bot.basicId?.slice(0, 191) ?? null,
     botUserId: bot.userId?.slice(0, 191) ?? null,
     hubSyncedAt: null,
     hubError: null,
-    hubWebhookUrl: null,
     createdByEmail: email,
   };
   await db.lineChannel.upsert({ where: { orgId: org.id }, create: { orgId: org.id, ...data }, update: data });
   return syncToHub(org);
 }
 
-/** "Send to the Hub again" after the Hub was not ready or unreachable. */
+/** "Register with the Hub again" after the Hub refused or was unreachable. */
 export const resyncLineChannel = syncToHub;
 
-/** The company goes back to Iex.Notification for groups. */
+/**
+ * Removes the company's OA; the company then has no LINE. The Hub is asked first: if it can't remove the OA
+ * it would keep sending with that token, so the stored OA stays and the admin can try again.
+ */
 export async function removeLineChannel(org: { id: string; slug: string }) {
-  if (hubGroupsEnabled()) {
+  if (hubConfigured()) {
     try {
-      await deleteHubLineChannel(org.slug);
+      for (const c of await hubConnections(org.slug)) await deleteHubConnection(org.slug, c.connectionId);
     } catch (err) {
-      if (!(err instanceof HubError && err.status === 404)) console.error(`[line-oa] Hub removal for ${org.slug} failed:`, err);
+      console.error(`[line-oa] Hub removal for ${org.slug} failed:`, err);
+      throw new LineOaError("hub_unreachable");
     }
   }
   await db.lineChannel.deleteMany({ where: { orgId: org.id } });
 }
 
-/** What the admin page shows (never the secret or the token). */
+/** What pages show (never the secret or the token). `ready`: registered with the Hub, so people can link. */
 export async function lineChannelSummary(orgId: string) {
   const row = await db.lineChannel.findUnique({ where: { orgId } });
   if (!row) return null;
-  const { channelId, botName, basicId, hubSyncedAt, hubError, hubWebhookUrl, updatedAt } = row;
-  return { channelId, botName, basicId, hubSyncedAt, hubError, hubWebhookUrl, updatedAt };
+  const { channelId, liffId, botName, basicId, hubSyncedAt, hubError, hubWebhookUrl } = row;
+  const ready = Boolean(hubSyncedAt && liffId && basicId);
+  return { channelId, liffId, basicId, hubSyncedAt, hubError, hubWebhookUrl, ready, name: botName ?? basicId ?? "LINE OA" };
 }
 
-/** The token to send with a company's group pushes; null = the company uses Iex.Notification. */
-export async function lineCredentials(orgSlug: string): Promise<HubLineCredentials | null> {
-  const row = await db.lineChannel.findFirst({ where: { org: { slug: orgSlug } } });
-  if (!row) return null;
-  try {
-    return { channelId: row.channelId, accessToken: decryptSecret(row.accessTokenEnc) };
-  } catch (err) {
-    // AUTH_SECRET changed: the stored token can't be read, so the admin has to enter it again.
-    console.error(`[line-oa] can't decrypt the LINE token of ${orgSlug}:`, err);
-    return null;
+export type LineOa = Awaited<ReturnType<typeof lineChannelSummary>>;
+
+/** Was this link / group made through the company's own OA? */
+export function isCompanyOa(oa: LineOa, linkOa: string | null | undefined) {
+  return Boolean(oa?.ready && linkOa && oa.basicId!.toLowerCase() === linkOa.toLowerCase());
+}
+
+/** A LINE link made through any other OA counts as not linked. `stale` = such an old link exists. */
+export function ownLineOnly(oa: LineOa, user: HubUserChannels): HubUserChannels & { stale: boolean } {
+  const link = user.channels?.line;
+  if (!link || link.status === "not_linked" || isCompanyOa(oa, link.oa)) return { ...user, stale: false };
+  return {
+    ...user,
+    primary: user.primary === "line" ? null : user.primary,
+    channels: { ...user.channels, line: { status: "not_linked" } },
+    stale: true,
+  };
+}
+
+/**
+ * Hub send that never goes out through another OA than the company's. The Hub picks the channel per person,
+ * so people still linked to the shared LINE OA are handled here: with Telegram connected, Telegram is made
+ * their main channel; otherwise they are left out and reported as not_linked.
+ */
+export async function sendToMembers(
+  org: { id: string; slug: string; name: string },
+  userIds: string[],
+  text: string,
+  idempotencyKey: string,
+  ref?: string,
+  card?: HubCard,
+): Promise<HubRecipient[]> {
+  const [oa, links] = await Promise.all([lineChannelSummary(org.id), hubLinks(org.slug)]);
+  const send: string[] = [];
+  const skipped: HubRecipient[] = [];
+  for (const id of userIds) {
+    const user = links.get(id);
+    if (!user || !ownLineOnly(oa, user).stale) {
+      send.push(id);
+    } else if (user.channels.telegram?.status === "connected") {
+      if (user.primary !== "telegram") await setHubPrimary(org.slug, id, "telegram");
+      send.push(id);
+    } else {
+      skipped.push({ user: id, status: "not_linked" });
+    }
   }
+  return [...(send.length ? await sendHubEvent(org, send, text, idempotencyKey, ref, card) : []), ...skipped];
 }
