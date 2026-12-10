@@ -2,7 +2,7 @@ import Link from "next/link";
 import { Bell, BellRing, LogOut, Settings, ShieldAlert, ShieldCheck } from "lucide-react";
 import { logout, switchOrg } from "@/app/actions";
 import { stopActingAs } from "@/app/superadmin-actions";
-import { MobileDock, TopNav } from "@/components/NavLinks";
+import { InboxButton, MobileDock, TopNav } from "@/components/NavLinks";
 import { orgPath, realUser, requireMember } from "@/lib/context";
 import { db } from "@/lib/db";
 import { getVisibleNews } from "@/lib/portal";
@@ -83,8 +83,9 @@ export default async function TenantLayout({ children, params }: { children: Rea
               <div className="subbrand">COMPANY WORKSPACE</div>
             </div>
           </Link>
-          <TopNav base={base} unread={unread} />
+          <TopNav base={base} />
           <div className="righttools">
+            <InboxButton base={base} unread={unread} />
             <Link href={pending[0] ? `${base}/news/${pending[0].id}` : `${base}#news`} className="iconbtn" title={pending.length ? t.pending(pending.length) : t.noPending}>
               <Bell size={18} strokeWidth={1.75} aria-hidden="true" />
               {pending.length > 0 && <span className="dot" />}

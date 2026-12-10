@@ -25,6 +25,19 @@ function Badge({ n, label }: { n: number; label: string }) {
   return <span className="navbadge" aria-label={label}>{n > 99 ? "99+" : n}</span>;
 }
 
+/** Header icon button for Messages with the unread count; phones use the bottom menu instead. */
+export function InboxButton({ base, unread = 0 }: { base: string; unread?: number }) {
+  const t = TEXT[useLocale()];
+  const path = stripLocale(usePathname()).path;
+  const label = unread > 0 ? `${t.inbox} · ${t.unread(unread)}` : t.inbox;
+  return (
+    <Link href={`${base}/inbox`} className={`iconbtn inboxbtn ${isOn(path, base, "/inbox") ? "sel" : ""}`} title={label} aria-label={label}>
+      <MessageSquare size={17} strokeWidth={1.75} aria-hidden="true" />
+      <Badge n={unread} label={t.unread(unread)} />
+    </Link>
+  );
+}
+
 /** Whether a menu item is the current page; Messages also covers its rooms and group pages. */
 function isOn(path: string, base: string, item: string) {
   const target = stripLocale(base + item).path;
@@ -33,17 +46,17 @@ function isOn(path: string, base: string, item: string) {
 }
 
 /** `base` is the tenant root in the current language, e.g. "/th/abc". */
-export function TopNav({ base, unread = 0 }: { base: string; unread?: number }) {
+export function TopNav({ base }: { base: string }) {
   const t = TEXT[useLocale()];
   // Compared without the language segment: it doesn't matter which form the router reports.
   const path = stripLocale(usePathname()).path;
   return (
     <nav className="topnav" aria-label={t.main}>
-      {ITEMS.map((i) => (
+      {/* Messages is an icon button among the header tools on wide screens (see InboxButton). */}
+      {ITEMS.filter((i) => i.key !== "inbox").map((i) => (
         <Link key={i.path} href={base + i.path} className={isOn(path, base, i.path) ? "sel" : ""}>
           <i.Icon size={16} strokeWidth={1.75} aria-hidden="true" />
           {t[i.key]}
-          {i.key === "inbox" && <Badge n={unread} label={t.unread(unread)} />}
         </Link>
       ))}
     </nav>

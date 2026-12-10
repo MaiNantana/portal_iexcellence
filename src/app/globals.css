@@ -366,7 +366,13 @@ dialog.confirm p{margin:0;font-size:15px;line-height:1.65;white-space:normal;fon
 
 /* "ข้อความ" inbox and notification groups (V9 handoff section 02) */
 .navbadge{display:inline-grid;place-items:center;min-width:18px;height:18px;padding:0 5px;border-radius:999px;background:var(--brand-bright);color:#fff;font-size:11px;font-weight:600;line-height:1}
-.topnav .navbadge{margin-left:2px}
+.inboxbtn .navbadge{position:absolute;top:-6px;right:-6px;box-shadow:0 0 0 2px #fff}
+.iconbtn.inboxbtn.sel{background:var(--soft);color:var(--accent);border-color:transparent}
+/* A long company name is cut with "…" instead of running into the menu. */
+.brand{flex:0 1 auto}
+.brand>div{min-width:0}
+.topnav{flex:none}
+@media (max-width:720px){.inboxbtn{display:none}}
 .dock-icon{position:relative;display:grid;place-items:center}
 .dock-icon .navbadge{position:absolute;top:-6px;right:-12px;box-shadow:0 0 0 2px #fff}
 .inbox-title{font-size:22px!important}
