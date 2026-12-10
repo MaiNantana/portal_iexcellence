@@ -125,9 +125,15 @@ export async function NotifySummary({ org, base, locale }: { org: { id: string; 
     <>
       <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "flex-start", flexWrap: "wrap", marginBottom: 14 }}>
         <p className="muted" style={{ margin: 0, maxWidth: 620 }}>{t.lead}</p>
-        <Link href={`${base}/notifications`} className="btn tiny primary">
-          {t.manage}
-        </Link>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          {/* Portal's own notification groups ("ข้อความ" inbox), separate from LINE / Discord groups. */}
+          <Link href={`${base}/inbox/groups`} className="btn tiny">
+            {locale === "th" ? "กลุ่มในหน้าข้อความ" : "Message groups"}
+          </Link>
+          <Link href={`${base}/notifications`} className="btn tiny primary">
+            {t.manage}
+          </Link>
+        </div>
       </div>
       {hubError && <div className="notice error">{t.unreachable}</div>}
 

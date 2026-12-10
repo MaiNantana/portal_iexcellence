@@ -66,6 +66,7 @@ model Org {
   departments   Department[]
   discordGroups DiscordGroup[]
   lineChannel   LineChannel?
+  notifyGroups  NotifyGroup[]
 
   @@map("orgs")
 }
@@ -401,4 +402,77 @@ model LineChannel {
   org Org @relation(fields: [orgId], references: [id], onDelete: Cascade)
 
   @@map("line_channels")
+}
+
+/// Section 02 "จัดการกลุ่ม": a notification group of one company. Members are worked out when read
+/// (criteria on Portal data + people added one by one), so a member who leaves or moves department
+/// drops out at once. A group only receives messages; it never grants access to HR / Task data.
+model NotifyGroup {
+  id             String   @id @default(cuid())
+  orgId          String
+  name           String   @db.VarChar(80)
+  active         Boolean  @default(true)
+  /// "and" | "or": how the criteria combine (values inside one criterion are always OR).
+  logic          String   @default("or") @db.VarChar(3)
+  /// [{ "field": "department" | "role" | "service", "values": [...] }]
+  rules          Json
+  /// Portal user ids added one by one (always members, whatever the criteria say).
+  userIds        Json
+  /// Event keys the group receives, e.g. "task.status" (see lib/inbox.ts EVENTS).
+  events         Json
+  /// Admins may post announcements into the group.
+  manualSend     Boolean  @default(true)
+  createdByEmail String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  org      Org             @relation(fields: [orgId], references: [id], onDelete: Cascade)
+  messages NotifyMessage[]
+
+  @@index([orgId])
+  @@map("notify_groups")
+}
+
+/// One message in the "ข้อความ" inbox: in a group room (groupId) or a person's own room (userId + source).
+model NotifyMessage {
+  id             String   @id @default(cuid())
+  orgId          String
+  groupId        String?
+  /// Recipient of a personal message; null for group messages.
+  userId         String?
+  /// portal | task | hr
+  source         String   @db.VarChar(16)
+  event          String?  @db.VarChar(40)
+  text           String   @db.Text
+  url            String?  @db.Text
+  /// Who posted it (announcements); null = the system.
+  byUserId       String?
+  byName         String?
+  /// Members at the moment an announcement was sent (send history).
+  recipientCount Int?
+  /// Same key twice = one message (retries, or one Task event emailed to several people).
+  dedupeKey      String?  @db.VarChar(64)
+  pinned         Boolean  @default(false)
+  createdAt      DateTime @default(now())
+
+  group NotifyGroup? @relation(fields: [groupId], references: [id], onDelete: Cascade)
+
+  @@unique([orgId, dedupeKey])
+  @@index([orgId, groupId, createdAt])
+  @@index([orgId, userId, createdAt])
+  @@map("notify_messages")
+}
+
+/// A person's settings for one inbox room: read cursor, pinned to the top, muted.
+/// room = a group id, or "me:task" / "me:hr" / "me:portal" for their own rooms.
+model NotifyRoomPref {
+  orgId      String
+  userId     String
+  room       String    @db.VarChar(40)
+  lastReadAt DateTime?
+  pinned     Boolean   @default(false)
+  muted      Boolean   @default(false)
+
+  @@id([orgId, userId, room])
+  @@map("notify_room_prefs")
 }

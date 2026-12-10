@@ -6,6 +6,7 @@ import { MobileDock, TopNav } from "@/components/NavLinks";
 import { orgPath, realUser, requireMember } from "@/lib/context";
 import { db } from "@/lib/db";
 import { getVisibleNews } from "@/lib/portal";
+import { unreadTotal } from "@/lib/inbox";
 import { Logo } from "@/components/Logo";
 import { OrgSwitch } from "@/components/OrgSwitch";
 import { defineText, withLocale } from "@/i18n";
@@ -50,10 +51,12 @@ export default async function TenantLayout({ children, params }: { children: Rea
   const member = await requireMember(slug);
   const locale = await getLocale();
   const t = TEXT[locale];
-  const [{ pending }, orgs, me] = await Promise.all([
+  const [{ pending }, orgs, me, unread] = await Promise.all([
     getVisibleNews(member),
     db.membership.findMany({ where: { userId: member.userId }, select: { org: { select: { id: true, name: true } } }, orderBy: { createdAt: "asc" } }),
     realUser(),
+    // A failing inbox count must never take the whole Portal down (e.g. before the migration ran).
+    unreadTotal(member.orgId, member.userId, locale).catch(() => 0),
   ]);
   const isAdmin = member.role === "ADMIN";
   const base = withLocale(locale, orgPath(slug));
@@ -80,7 +83,7 @@ export default async function TenantLayout({ children, params }: { children: Rea
               <div className="subbrand">COMPANY WORKSPACE</div>
             </div>
           </Link>
-          <TopNav base={base} />
+          <TopNav base={base} unread={unread} />
           <div className="righttools">
             <Link href={pending[0] ? `${base}/news/${pending[0].id}` : `${base}#news`} className="iconbtn" title={pending.length ? t.pending(pending.length) : t.noPending}>
               <Bell size={18} strokeWidth={1.75} aria-hidden="true" />
@@ -122,7 +125,7 @@ export default async function TenantLayout({ children, params }: { children: Rea
           </div>
         </div>
       </header>
-      <MobileDock base={base} />
+      <MobileDock base={base} unread={unread} />
       <main className="wrap">
         {children}
         <footer className="footer">
