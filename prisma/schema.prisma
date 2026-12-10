@@ -476,3 +476,20 @@ model NotifyRoomPref {
   @@id([orgId, userId, room])
   @@map("notify_room_prefs")
 }
+
+/// Web Push: one browser / device that agreed to show Portal notifications for this person.
+/// The endpoint is the browser vendor's push URL; p256dh / auth are the keys the message is encrypted for.
+model PushSubscription {
+  id         String    @id @default(cuid())
+  userId     String
+  endpoint   String    @db.VarChar(700)
+  p256dh     String    @db.VarChar(200)
+  auth       String    @db.VarChar(100)
+  userAgent  String?   @db.VarChar(300)
+  createdAt  DateTime  @default(now())
+  lastSentAt DateTime?
+
+  @@unique([endpoint])
+  @@index([userId])
+  @@map("push_subscriptions")
+}

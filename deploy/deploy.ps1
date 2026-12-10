@@ -36,6 +36,21 @@ Stop-WebAppPool $pool
 try {
   npm ci --no-audit --no-fund
   if ($LASTEXITCODE) { throw "npm ci failed" }
+  # Web Push keys (src/lib/push.ts): created once on this server, then kept. A new pair would cut off
+  # every device that already turned notifications on, so an existing pair is never replaced.
+  # Written straight to .env; the values are never printed.
+  $vapidRe = '^\s*VAPID_(PUBLIC|PRIVATE)_KEY\s*='
+  if (@([IO.File]::ReadAllLines($EnvFile) | Where-Object { $_ -match $vapidRe }).Count -lt 2) {
+    $json = node -e "process.stdout.write(JSON.stringify(require('web-push').generateVAPIDKeys()))"
+    if ($LASTEXITCODE -or -not $json) { throw "Web Push key generation failed" }
+    $keys = $json | ConvertFrom-Json
+    $lines = [System.Collections.Generic.List[string]]([IO.File]::ReadAllLines($EnvFile))
+    $lines.RemoveAll([Predicate[string]]{ param($l) $l -match $vapidRe }) | Out-Null
+    $lines.Add("VAPID_PUBLIC_KEY=`"$($keys.publicKey)`"")
+    $lines.Add("VAPID_PRIVATE_KEY=`"$($keys.privateKey)`"")
+    [IO.File]::WriteAllLines($EnvFile, $lines)
+    Write-Host "OK  Web Push keys created in .env"
+  }
   npx prisma migrate deploy
   if ($LASTEXITCODE) { throw "prisma migrate deploy failed" }
   npm run build

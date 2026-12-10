@@ -3,6 +3,8 @@ import { BellOff, Pencil, Pin, Settings } from "lucide-react";
 import { markAllRead } from "@/app/inbox-actions";
 import { orgPath, requireMember } from "@/lib/context";
 import { listRooms } from "@/lib/inbox";
+import { pushPublicKey } from "@/lib/push";
+import { PushToggle } from "@/components/PushToggle";
 import { withLocale } from "@/i18n";
 import { getLocale } from "@/i18n/server";
 import { RoomIcon, shortTime } from "./parts";
@@ -50,6 +52,8 @@ export default async function InboxPage({ params, searchParams }: { params: Prom
           </div>
         )}
       </div>
+
+      <PushToggle publicKey={pushPublicKey()} />
 
       <div className="card inbox-card">
         <div className="inbox-tools">

@@ -9,7 +9,7 @@ import { z } from "zod";
 import type { FormState } from "@/app/actions";
 import { orgPath, requireAdmin, requireMember, slugFrom } from "@/lib/context";
 import { db } from "@/lib/db";
-import { EVENTS, PERSONAL_ROOMS, RULE_FIELDS, listRooms, markRead, orgPeople, parseRules, resolveMembers } from "@/lib/inbox";
+import { EVENTS, PERSONAL_ROOMS, RULE_FIELDS, listRooms, markRead, orgPeople, parseRules, pushRoom, resolveMembers } from "@/lib/inbox";
 import { defineText } from "@/i18n";
 import { getLocale, localePath } from "@/i18n/server";
 
@@ -116,6 +116,7 @@ export async function sendAnnouncement(_: FormState, form: FormData): Promise<Fo
   });
   // The sender has read their own message.
   await markRead(admin.orgId, admin.userId, group.id);
+  await pushRoom(admin.orgId, group.id, group.name, members.map((m) => m.userId), body, admin.userId);
   revalidatePath("/", "layout");
   return { ok: t.sent(members.length) };
 }

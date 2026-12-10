@@ -456,3 +456,11 @@ a.inbox-room:hover{background:#faf9f7}
   .inbox-chat{max-height:none}
   .ge-card{padding:12px 14px}
 }
+
+/* Web Push switch on the ข้อความ page */
+.pushbox{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:0 0 12px;padding:10px 14px;border:1px solid var(--line);border-radius:12px;background:#fff;font-size:13px}
+.pushbox.on{background:var(--green-soft);border-color:#c5ecd4}
+.pushbox-text{display:inline-flex;align-items:center;gap:6px;line-height:1.5}
+.pushbox.on .pushbox-text{color:var(--green)}
+.pushbox-actions{display:flex;gap:6px;flex-wrap:wrap}
+.pushbox-note{flex-basis:100%;color:var(--ink-2);font-size:12px}

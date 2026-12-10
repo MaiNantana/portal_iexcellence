@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { Prisma, type NotifyGroup, type NotifyMessage } from "@prisma/client";
 import { db } from "@/lib/db";
+import { sendPush, withoutMuted } from "@/lib/push";
 import type { Locale } from "@/i18n";
 
 // The "ข้อความ" inbox (V9 handoff, section 02): one-way notifications, never a chat.
@@ -250,13 +251,18 @@ export async function ingestTaskEmail(input: { to: string[]; subject: string; ur
   const text = input.subject.trim().slice(0, 2000);
   const url = input.url && /^https:\/\//.test(input.url) ? input.url.slice(0, 1900) : null;
   const orgs = new Set<string>();
+  const pushTo = new Map<string, string[]>(); // org → people whose own Task room got a new message
   let personal = 0;
   for (const u of users) {
     const orgId = u.memberships.find((m) => m.orgId === u.lastOrgId)?.orgId ?? u.memberships[0]?.orgId;
     if (!orgId) continue;
     orgs.add(orgId);
-    if (await insertOnce({ orgId, userId: u.id, source: "task", event, text, url, dedupeKey: sha(`p:${input.key}:${u.id}`) })) personal++;
+    if (await insertOnce({ orgId, userId: u.id, source: "task", event, text, url, dedupeKey: sha(`p:${input.key}:${u.id}`) })) {
+      personal++;
+      pushTo.set(orgId, [...(pushTo.get(orgId) ?? []), u.id]);
+    }
   }
+  for (const [orgId, ids] of pushTo) await pushRoom(orgId, "me:task", PERSONAL_NAMES["me:task"].th, ids, text);
 
   let grouped = 0;
   if (event && EVENTS.some((e) => e.key === event && e.ready)) {
@@ -265,9 +271,30 @@ export async function ingestTaskEmail(input: { to: string[]; subject: string; ur
       const groups = await db.notifyGroup.findMany({ where: { orgId, active: true } });
       for (const g of groups) {
         if (!parseEvents(g.events).includes(event)) continue;
-        if (await insertOnce({ orgId, groupId: g.id, source: "task", event, text, url, dedupeKey: sha(`g:${g.id}:${event}:${text}:${url}:${bucket}`) })) grouped++;
+        if (await insertOnce({ orgId, groupId: g.id, source: "task", event, text, url, dedupeKey: sha(`g:${g.id}:${event}:${text}:${url}:${bucket}`) })) {
+          grouped++;
+          // Task messages in a group are only for members with a Task account (see groupMessageWhere).
+          const members = resolveMembers(await orgPeople(orgId), g).filter((m) => m.task).map((m) => m.userId);
+          await pushRoom(orgId, g.id, g.name, members, text);
+        }
       }
     }
   }
   return { event, personal, grouped };
+}
+
+/**
+ * Web Push for a new message in a room: to these people minus the ones who muted the room.
+ * Taps open the room. Never throws; a push problem must not lose the message itself.
+ */
+export async function pushRoom(orgId: string, room: string, roomName: string, userIds: string[], text: string, exceptUserId?: string) {
+  try {
+    const ids = await withoutMuted(orgId, room, userIds.filter((u) => u !== exceptUserId));
+    if (!ids.length) return;
+    const org = await db.org.findUnique({ where: { id: orgId }, select: { slug: true, name: true } });
+    if (!org) return;
+    await sendPush(ids, { title: `${roomName} · ${org.name}`, body: text, url: `/${org.slug}/inbox/${encodeURIComponent(room)}`, tag: `${orgId}:${room}` });
+  } catch (err) {
+    console.warn("[push] room push failed:", (err as Error).message);
+  }
 }

@@ -8,6 +8,9 @@ export async function generateMetadata(): Promise<Metadata> {
   return {
     title: "iExcellence Company Workspace",
     description: locale === "th" ? "ข่าวสาร บริการ และทางลัดของบริษัท รวมไว้ในที่เดียว" : "Company news, services and shortcuts in one place",
+    // Installable app (manifest.ts); iPhone needs it on the Home Screen before it allows Web Push.
+    icons: { apple: "/apple-touch-icon.png" },
+    appleWebApp: { capable: true, title: "iEX Portal", statusBarStyle: "default" },
   };
 }
 
