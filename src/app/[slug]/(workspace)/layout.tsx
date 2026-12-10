@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { ArrowLeftRight, Bell, BellRing, LogOut, Settings, ShieldAlert, ShieldCheck } from "lucide-react";
+import { Bell, BellRing, LogOut, Settings, ShieldAlert, ShieldCheck } from "lucide-react";
 import { logout, switchOrg } from "@/app/actions";
 import { stopActingAs } from "@/app/superadmin-actions";
 import { MobileDock, TopNav } from "@/components/NavLinks";
@@ -7,6 +7,7 @@ import { orgPath, realUser, requireMember } from "@/lib/context";
 import { db } from "@/lib/db";
 import { getVisibleNews } from "@/lib/portal";
 import { Logo } from "@/components/Logo";
+import { OrgSwitch } from "@/components/OrgSwitch";
 import { defineText, withLocale } from "@/i18n";
 import { LanguageSwitch } from "@/i18n/client";
 import { getLocale } from "@/i18n/server";
@@ -24,7 +25,6 @@ const TEXT = defineText({
     admin: "จัดการบริษัท",
     superadmin: "Superadmin: ทุกบริษัทบน Portal",
     pickOrg: "เลือกบริษัท",
-    switchOrg: "สลับบริษัท",
     logout: "ออกจากระบบ",
     otherCompany: "สร้าง / เข้าร่วมบริษัทอื่น",
   },
@@ -40,7 +40,6 @@ const TEXT = defineText({
     admin: "Manage company",
     superadmin: "Superadmin: every company on the Portal",
     pickOrg: "Choose company",
-    switchOrg: "Switch company",
     logout: "Sign out",
     otherCompany: "Create / join another company",
   },
@@ -104,14 +103,12 @@ export default async function TenantLayout({ children, params }: { children: Rea
             {/* On phones this goes to its own row under the logo (globals.css .toolgroup). */}
             <div className="toolgroup">
             {orgs.length > 1 && (
-              <form action={switchOrg} className="orgswitch-form">
-                <select name="orgId" defaultValue={member.orgId} className="orgswitch" aria-label={t.pickOrg}>
-                  {orgs.map(({ org }) => (
-                    <option key={org.id} value={org.id}>{org.name}</option>
-                  ))}
-                </select>
-                <button className="iconbtn" title={t.switchOrg} aria-label={t.switchOrg}><ArrowLeftRight size={17} strokeWidth={1.75} aria-hidden="true" /></button>
-              </form>
+              <OrgSwitch
+                orgs={orgs.map(({ org }) => ({ id: org.id, name: org.name }))}
+                current={member.orgId}
+                label={t.pickOrg}
+                action={switchOrg}
+              />
             )}
             <LanguageSwitch />
             </div>
